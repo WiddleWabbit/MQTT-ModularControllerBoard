@@ -17,8 +17,9 @@
  * reset, the desired state is applied when the pump is no longer
  * faulted. GET_FAULT is sent once after a state result of fault.
  * Now, cycle, and totals repeat at infoIntervalMs while the pump is
- * on. An accepted on starts that period. A pump that is off or
- * faulted is read once, including when a run ends, and then left
+ * on. An accepted on starts that period. When a run ends, the next
+ * set waits infoIntervalMs. While the pump stays off, the set
+ * repeats at idleInfoIntervalMs. A fault is read once and then left
  * alone. When no on/off command is accepted for commandTimeoutMs,
  * a pump that is on is turned off. At most one I2C query per
  * update(). Does not publish MQTT.
@@ -30,6 +31,7 @@ public:
   static const uint32_t kDefaultPollIntervalMs = 60000;
   static const uint32_t kDefaultCommandTimeoutMs = 3UL * 60UL * 1000UL;
   static const uint32_t kDefaultInfoIntervalMs = 15UL * 1000UL;
+  static const uint32_t kDefaultIdleInfoIntervalMs = 15UL * 60UL * 1000UL;
 
   /**
    * Creates a poller for the four firmware slots.
@@ -46,15 +48,21 @@ public:
    *        when a desired on/off command is accepted. A reset does
    *        not restart it. An info read does not restart it.
    * @param infoIntervalMs Period between now, cycle, and totals
-   *        reads while the pump is on. Zero selects
+   *        reads while the pump is on, and the wait after a run
+   *        ends before the next set. Zero selects
    *        kDefaultInfoIntervalMs. The first sample of each is due
    *        on the free pass after an accepted on, or after the state
-   *        is observed on. Off and fault are read once.
+   *        is observed on.
+   * @param idleInfoIntervalMs Period between now, cycle, and totals
+   *        reads while the pump is off. Zero selects
+   *        kDefaultIdleInfoIntervalMs. The set that follows a run
+   *        waits infoIntervalMs first. A pump first seen off does not.
    */
   PumpPoller(ModuleHost& moduleHost, IClock& clock,
              uint32_t pollIntervalMs = kDefaultPollIntervalMs,
              uint32_t commandTimeoutMs = kDefaultCommandTimeoutMs,
-             uint32_t infoIntervalMs = kDefaultInfoIntervalMs);
+             uint32_t infoIntervalMs = kDefaultInfoIntervalMs,
+             uint32_t idleInfoIntervalMs = kDefaultIdleInfoIntervalMs);
 
   /**
    * Issues at most one pump query. No-op when nothing is due.
@@ -131,11 +139,20 @@ public:
   uint32_t commandTimeoutMs() const;
 
   /**
-   * Reads the now, cycle, and totals interval in use.
+   * Reads the now, cycle, and totals interval used while the pump
+   * is on, and as the wait after a run ends.
    *
    * @return Interval in milliseconds.
    */
   uint32_t infoIntervalMs() const;
+
+  /**
+   * Reads the now, cycle, and totals interval used while the pump
+   * is off.
+   *
+   * @return Interval in milliseconds.
+   */
+  uint32_t idleInfoIntervalMs() const;
 
   /**
    * Reports whether a now sample is stored for the current identity.
@@ -248,14 +265,16 @@ public:
 
 private:
   /**
-   * Which info reads are still scheduled. Idle has finished its one
-   * off or fault set. Periodic repeats while the pump is on. Closing
-   * owes one now, one cycle, and one totals, then returns to idle.
+   * Which info reads are still scheduled. Idle has finished a fault
+   * set. Periodic repeats while the pump is on. Off repeats while
+   * the pump is off. Closing owes one now, one cycle, and one totals
+   * for a fault, then returns to idle.
    */
   enum class InfoMode : uint8_t
   {
     Idle,
     Periodic,
+    Off,
     Closing,
   };
 
@@ -313,6 +332,7 @@ private:
   uint32_t _intervalMs;
   uint32_t _commandTimeoutMs;
   uint32_t _infoIntervalMs;
+  uint32_t _idleInfoIntervalMs;
   bool _silenceStarted;
   uint32_t _silenceAnchor;
   bool _failsafeActive;
@@ -433,9 +453,10 @@ private:
   /**
    * Reads one due now, cycle, or totals sample. Now is first, then
    * cycle, then totals. An earlier slot is served before a later one.
-   * Periodic reads follow the info interval. A closing set ignores
-   * that interval and stops when each record has succeeded or been
-   * given up.
+   * On reads follow the info interval. Off reads follow the idle
+   * interval, after one info-interval wait when a run has just ended.
+   * A fault set stops when each record has succeeded or been given up.
+   * A set that is not due yet leaves the pass free.
    *
    * @return True when an info read was issued.
    */
@@ -451,18 +472,32 @@ private:
   void _startPeriodic(uint8_t moduleSlot);
 
   /**
-   * Owes one now, one cycle, and one totals, due on the next free
-   * passes. Replaces a repeating period.
+   * Owes one now, one cycle, and one totals for a fault. delay waits
+   * out the on interval before the first read. Replaces a repeating
+   * period. The set does not repeat.
    *
    * @param moduleSlot Firmware slot 0..3.
+   * @param delay True to wait the on interval. False is due now.
    * @return Nothing.
    */
-  void _startClosing(uint8_t moduleSlot);
+  void _startClosing(uint8_t moduleSlot, bool delay);
+
+  /**
+   * Repeats now, cycle, and totals while the pump is off. A period
+   * that is already running keeps its due times. delay waits out the
+   * on interval before the first read.
+   *
+   * @param moduleSlot Firmware slot 0..3.
+   * @param delay True to wait the on interval. False is due now.
+   * @return Nothing.
+   */
+  void _startOff(uint8_t moduleSlot, bool delay);
 
   /**
    * Moves the info period from a stored state. On starts the
-   * repeating period. The first off or fault, and a run that leaves
-   * on, owe one closing set. A later off or fault does not.
+   * repeating on period. Off starts or keeps the idle period, and
+   * waits the on interval when a run has just ended. Fault owes one
+   * set, with that same wait when a run has just ended.
    *
    * @param moduleSlot Firmware slot 0..3.
    * @param state State just stored.
@@ -472,45 +507,52 @@ private:
   void _followInfo(uint8_t moduleSlot, PumpState state, bool wasKnown);
 
   /**
-   * Reads now once. A closing failure is given up after three tries.
-   * A periodic failure waits out the info interval.
+   * Reads now once. A one-shot failure is given up after three tries.
+   * A repeating failure waits out repeatMs.
    *
    * @param moduleSlot Firmware slot 0..3.
-   * @param closing True when this read belongs to the one-shot set.
+   * @param once True when this read belongs to the fault set.
+   * @param repeatMs Gap after success, and after three failures,
+   *        when once is false.
    * @return Nothing.
    */
-  void _queryNow(uint8_t moduleSlot, bool closing);
+  void _queryNow(uint8_t moduleSlot, bool once, uint32_t repeatMs);
 
   /**
-   * Reads cycle once. A closing failure is given up after three tries.
-   * A periodic failure waits out the info interval.
+   * Reads cycle once. A one-shot failure is given up after three tries.
+   * A repeating failure waits out repeatMs.
    *
    * @param moduleSlot Firmware slot 0..3.
-   * @param closing True when this read belongs to the one-shot set.
+   * @param once True when this read belongs to the fault set.
+   * @param repeatMs Gap after success, and after three failures,
+   *        when once is false.
    * @return Nothing.
    */
-  void _queryCycle(uint8_t moduleSlot, bool closing);
+  void _queryCycle(uint8_t moduleSlot, bool once, uint32_t repeatMs);
 
   /**
-   * Reads totals once. A closing failure is given up after three tries.
-   * A periodic failure waits out the info interval.
+   * Reads totals once. A one-shot failure is given up after three
+   * tries. A repeating failure waits out repeatMs.
    *
    * @param moduleSlot Firmware slot 0..3.
-   * @param closing True when this read belongs to the one-shot set.
+   * @param once True when this read belongs to the fault set.
+   * @param repeatMs Gap after success, and after three failures,
+   *        when once is false.
    * @return Nothing.
    */
-  void _queryTotals(uint8_t moduleSlot, bool closing);
+  void _queryTotals(uint8_t moduleSlot, bool once, uint32_t repeatMs);
 
   /**
-   * Counts a failed periodic info read or a failed fault read.
-   * Three failures wait out the info interval.
+   * Counts a failed repeating info read or a failed fault read.
+   * Three failures wait out intervalMs.
    *
    * @param attempts Attempt counter. Reset when the wait starts.
-   * @param nextAt Due time. Moved out by the info interval after
-   *        three failures.
+   * @param nextAt Due time. Moved out by intervalMs after three
+   *        failures.
+   * @param intervalMs Wait after the third failure.
    * @return Nothing.
    */
-  void _failInfo(uint8_t* attempts, uint32_t* nextAt);
+  void _failInfo(uint8_t* attempts, uint32_t* nextAt, uint32_t intervalMs);
 
   /**
    * Counts a failed read in the closing set. Three failures drop

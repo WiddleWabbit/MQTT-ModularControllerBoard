@@ -30,11 +30,14 @@ public:
    * @param commandTimeoutMs Silence after which a pump that is on is
    *        commanded off. Zero selects the poller's default.
    * @param infoIntervalMs Period between now, cycle, and totals
-   *        reads. Zero selects the poller's default.
+   *        reads while the pump is on, and the wait after a run
+   *        ends. Zero selects the poller's default.
+   * @param idleInfoIntervalMs Period between those reads while the
+   *        pump is off. Zero selects the poller's default.
    */
   PumpModule(ModuleBus& bus, Network& network, IClock& clock,
              uint32_t pollIntervalMs, uint32_t commandTimeoutMs,
-             uint32_t infoIntervalMs);
+             uint32_t infoIntervalMs, uint32_t idleInfoIntervalMs);
 
   /**
    * Issues at most one pump exchange, then publishes the stored state.

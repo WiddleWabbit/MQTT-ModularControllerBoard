@@ -307,19 +307,24 @@ struct Board
    * @param solenoidSilenceMs Solenoid command-absence cutoff.
    * @param pumpPollMs Pump state period.
    * @param pumpSilenceMs Pump command-absence cutoff.
-   * @param pumpInfoMs Pump now, cycle, and totals period. Zero
-   *        selects the poller's default.
+   * @param pumpInfoMs Pump now, cycle, and totals period while on,
+   *        and the wait after a run ends. Zero selects the poller's
+   *        default.
+   * @param pumpIdleInfoMs Period of those reads while the pump is
+   *        off. Zero selects the poller's default.
    */
   Board(uint32_t sensorPollMs, uint32_t solenoidPollMs,
         uint32_t solenoidSilenceMs, uint32_t pumpPollMs,
-        uint32_t pumpSilenceMs, uint32_t pumpInfoMs = 0)
+        uint32_t pumpSilenceMs, uint32_t pumpInfoMs = 0,
+        uint32_t pumpIdleInfoMs = 0)
     : network(wifi, ntp, mqtt, clock, preferences, "watering", kNtp, kTiming),
       slots(clock),
       bus(slots.i2c, clock, slots.pins, ModuleHostConfig{}, network,
           kControllerIdentity),
       sensor(bus, network, clock, sensorPollMs),
       solenoid(bus, network, clock, solenoidPollMs, solenoidSilenceMs),
-      pump(bus, network, clock, pumpPollMs, pumpSilenceMs, pumpInfoMs)
+      pump(bus, network, clock, pumpPollMs, pumpSilenceMs, pumpInfoMs,
+           pumpIdleInfoMs)
   {
   }
 

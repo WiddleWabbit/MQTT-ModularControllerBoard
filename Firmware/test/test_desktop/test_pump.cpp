@@ -106,16 +106,19 @@ struct PumpHarness
    *
    * @param pollIntervalMs State-poll period.
    * @param commandTimeoutMs Silence before a running pump is turned off.
-   * @param infoIntervalMs Period between now, cycle, and totals.
+   * @param infoIntervalMs Period between now, cycle, and totals while
+   *        on, and the wait after a run ends.
+   * @param idleInfoIntervalMs Period of those reads while the pump is off.
    */
   explicit PumpHarness(uint32_t pollIntervalMs = 60000,
                        uint32_t commandTimeoutMs = 3UL * 60UL * 1000UL,
-                       uint32_t infoIntervalMs = 15000)
+                       uint32_t infoIntervalMs = 15000,
+                       uint32_t idleInfoIntervalMs = 15UL * 60UL * 1000UL)
     : modules(clock),
       device(clock, modules.mod1),
       mqtt(client, clock, pumpMqttConfig()),
       poller(modules.host, clock, pollIntervalMs, commandTimeoutMs,
-             infoIntervalMs),
+             infoIntervalMs, idleInfoIntervalMs),
       topics("watering"),
       bridge(poller, mqtt, topics)
   {
@@ -403,12 +406,15 @@ void testPumpTimingDefaultsAreThreeMinutesAndOneMinute()
   TEST_ASSERT_EQUAL(60000, poller.pollIntervalMs());
   TEST_ASSERT_EQUAL(3UL * 60UL * 1000UL, poller.commandTimeoutMs());
   TEST_ASSERT_EQUAL(15000, poller.infoIntervalMs());
-  PumpPoller zeros(fixture.host, clock, 0, 0, 0);
+  TEST_ASSERT_EQUAL(15UL * 60UL * 1000UL, poller.idleInfoIntervalMs());
+  PumpPoller zeros(fixture.host, clock, 0, 0, 0, 0);
   TEST_ASSERT_EQUAL(60000, zeros.pollIntervalMs());
   TEST_ASSERT_EQUAL(3UL * 60UL * 1000UL, zeros.commandTimeoutMs());
   TEST_ASSERT_EQUAL(15000, zeros.infoIntervalMs());
-  PumpPoller custom(fixture.host, clock, 60000, 5000, 1500);
+  TEST_ASSERT_EQUAL(15UL * 60UL * 1000UL, zeros.idleInfoIntervalMs());
+  PumpPoller custom(fixture.host, clock, 60000, 5000, 1500, 2500);
   TEST_ASSERT_EQUAL(1500, custom.infoIntervalMs());
+  TEST_ASSERT_EQUAL(2500, custom.idleInfoIntervalMs());
 }
 
 void testPollerReadsPumpStateThenRepeatsAtInterval()
@@ -726,7 +732,6 @@ void testPumpCommandTimeoutTurnsPumpOff()
   TEST_ASSERT_EQUAL(module_protocol::kCmdSetPump, lastCommand(harness.modules));
   TEST_ASSERT_EQUAL(module_protocol::kPumpStateOff, lastTx(harness.modules, 2));
   TEST_ASSERT_EQUAL(module_protocol::kPumpStateOff, harness.device.pumpState);
-  drainInfo(harness);
   const size_t afterClose = harness.modules.bus.protocolOpCount();
   harness.poller.update();
   TEST_ASSERT_EQUAL(afterClose, harness.modules.bus.protocolOpCount());
@@ -952,7 +957,6 @@ void testPumpOnRefreshFollowsCommandAndInterval()
   harness.poller.update();
   TEST_ASSERT_EQUAL(module_protocol::kCmdSetPump, lastCommand(harness.modules));
   TEST_ASSERT_EQUAL(module_protocol::kPumpStateOff, lastTx(harness.modules, 2));
-  drainInfo(harness);
   const size_t afterClose = harness.modules.bus.protocolOpCount();
   harness.poller.update();
   TEST_ASSERT_EQUAL(afterClose, harness.modules.bus.protocolOpCount());
@@ -1158,6 +1162,11 @@ void testPumpInfoFollowsItsOwnInterval()
   harness.poller.update();
   TEST_ASSERT_EQUAL(module_protocol::kCmdSetPump, lastCommand(harness.modules));
   TEST_ASSERT_EQUAL(module_protocol::kPumpStateOff, harness.device.pumpState);
+  const size_t afterCommandOff = harness.modules.bus.protocolOpCount();
+  harness.clock.advance(14999);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(afterCommandOff, harness.modules.bus.protocolOpCount());
+  harness.clock.advance(1);
   drainInfo(harness);
   const size_t afterClose = harness.modules.bus.protocolOpCount();
   harness.clock.advance(15000);
@@ -1217,10 +1226,9 @@ void testPumpOnAndOffDoNotReadFault()
   harness.poller.update();
   TEST_ASSERT_EQUAL(module_protocol::kCmdSetPump, lastCommand(harness.modules));
   TEST_ASSERT_EQUAL(module_protocol::kPumpStateOff, harness.device.pumpState);
-  drainInfo(harness);
-  const size_t afterClose = harness.modules.bus.protocolOpCount();
+  const size_t afterOff = harness.modules.bus.protocolOpCount();
   harness.poller.update();
-  TEST_ASSERT_EQUAL(afterClose, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(afterOff, harness.modules.bus.protocolOpCount());
   TEST_ASSERT_NOT_EQUAL(module_protocol::kCmdGetFault,
                         lastCommand(harness.modules));
 }
@@ -1523,6 +1531,143 @@ void testPumpReidentifyKeepsRecordsUntilOffline()
                              "0 0 0 0 0 0", false));
 }
 
+/**
+ * A run that ends waits the on interval, publishes that set, then
+ * repeats on the idle interval. A second off does not bring the
+ * next set forward.
+ *
+ * @return Nothing.
+ */
+void testPumpOffWaitsThenRepeatsOnTheIdleInterval()
+{
+  PumpHarness harness(1000000, 1000000, 15000, 60000);
+  harness.device.pumpState = module_protocol::kPumpStateOn;
+  plugAndPump(harness.modules, 0, harness.device);
+  learnState(harness);
+  drainInfo(harness);
+  harness.bridge.update();
+  harness.client.publishedMessages.clear();
+
+  harness.client.deliver(kPumpCommandTopic, "1 off");
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdSetPump,
+                    lastCommand(harness.modules));
+  harness.bridge.update();
+  harness.client.publishedMessages.clear();
+
+  const size_t waiting = harness.modules.bus.protocolOpCount();
+  harness.clock.advance(14999);
+  harness.poller.update();
+  harness.bridge.update();
+  TEST_ASSERT_EQUAL(waiting, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(0, countTopic(harness.client,
+                                  "watering/slot/1/pump/now"));
+
+  harness.clock.advance(1);
+  drainInfo(harness);
+  harness.bridge.update();
+  TEST_ASSERT_EQUAL(1, countTopic(harness.client,
+                                  "watering/slot/1/pump/now"));
+  TEST_ASSERT_EQUAL(1, countTopic(harness.client,
+                                  "watering/slot/1/pump/cycle"));
+  TEST_ASSERT_EQUAL(1, countTopic(harness.client,
+                                  "watering/slot/1/pump/totals"));
+
+  harness.client.deliver(kPumpCommandTopic, "1 off");
+  harness.poller.update();
+  const size_t afterSecondOff = harness.modules.bus.protocolOpCount();
+  harness.clock.advance(15000);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(afterSecondOff, harness.modules.bus.protocolOpCount());
+
+  harness.clock.advance(44999);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(afterSecondOff, harness.modules.bus.protocolOpCount());
+  harness.clock.advance(1);
+  drainInfo(harness);
+  harness.bridge.update();
+  TEST_ASSERT_EQUAL(2, countTopic(harness.client,
+                                  "watering/slot/1/pump/now"));
+  TEST_ASSERT_EQUAL(2, countTopic(harness.client,
+                                  "watering/slot/1/pump/cycle"));
+  TEST_ASSERT_EQUAL(2, countTopic(harness.client,
+                                  "watering/slot/1/pump/totals"));
+}
+
+/**
+ * An on command during the post-run wait cancels it and reads the
+ * on period on the next free passes.
+ *
+ * @return Nothing.
+ */
+void testPumpOnDuringOffWaitStartsTheRunPeriod()
+{
+  PumpHarness harness(1000000, 1000000, 15000, 60000);
+  harness.device.pumpState = module_protocol::kPumpStateOn;
+  plugAndPump(harness.modules, 0, harness.device);
+  learnState(harness);
+  drainInfo(harness);
+
+  harness.client.deliver(kPumpCommandTopic, "1 off");
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdSetPump,
+                    lastCommand(harness.modules));
+  harness.clock.advance(1000);
+  harness.client.deliver(kPumpCommandTopic, "1 on");
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdSetPump,
+                    lastCommand(harness.modules));
+  drainInfo(harness);
+
+  const size_t afterRun = harness.modules.bus.protocolOpCount();
+  harness.clock.advance(14999);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(afterRun, harness.modules.bus.protocolOpCount());
+  harness.clock.advance(1);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetPumpNow,
+                    lastCommand(harness.modules));
+}
+
+/**
+ * Fault after a run waits the on interval for one set, then stops.
+ * The fault reason is still read on the next pass.
+ *
+ * @return Nothing.
+ */
+void testPumpFaultAfterRunWaitsAndStops()
+{
+  PumpHarness harness(1000000, 1000000, 15000, 60000);
+  harness.device.pumpState = module_protocol::kPumpStateOn;
+  plugAndPump(harness.modules, 0, harness.device);
+  learnState(harness);
+  drainInfo(harness);
+  harness.device.pumpState = module_protocol::kPumpStateFault;
+  harness.device.pumpFaultReason = module_protocol::kPumpFaultSlowStart;
+  harness.client.deliver(kPumpCommandTopic, "1 on");
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdSetPump,
+                    lastCommand(harness.modules));
+  TEST_ASSERT_EQUAL(module_protocol::kPumpStateFault,
+                    harness.device.pumpState);
+
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetFault,
+                    lastCommand(harness.modules));
+
+  const size_t afterFault = harness.modules.bus.protocolOpCount();
+  harness.clock.advance(14999);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(afterFault, harness.modules.bus.protocolOpCount());
+
+  harness.clock.advance(1);
+  drainInfo(harness);
+  const size_t afterSet = harness.modules.bus.protocolOpCount();
+  harness.clock.advance(60000);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(afterSet, harness.modules.bus.protocolOpCount());
+}
+
 // ========== Runner ==========
 
 /**
@@ -1567,6 +1712,9 @@ void runPumpTests()
   RUN_TEST(testHostDecodesHeldPumpSample);
   RUN_TEST(testPumpPublishesHeldInfoSamples);
   RUN_TEST(testPumpInfoFollowsItsOwnInterval);
+  RUN_TEST(testPumpOffWaitsThenRepeatsOnTheIdleInterval);
+  RUN_TEST(testPumpOnDuringOffWaitStartsTheRunPeriod);
+  RUN_TEST(testPumpFaultAfterRunWaitsAndStops);
   RUN_TEST(testPumpInfoServesSlotZeroBeforeSlotOne);
   RUN_TEST(testPumpOnAndOffDoNotReadFault);
   RUN_TEST(testPumpFaultReasonIsPublishedOnce);

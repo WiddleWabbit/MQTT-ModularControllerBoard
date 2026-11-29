@@ -7,9 +7,9 @@
 
 PumpModule::PumpModule(ModuleBus& bus, Network& network, IClock& clock,
                        uint32_t pollIntervalMs, uint32_t commandTimeoutMs,
-                       uint32_t infoIntervalMs)
+                       uint32_t infoIntervalMs, uint32_t idleInfoIntervalMs)
   : _poller(bus.host(), clock, pollIntervalMs, commandTimeoutMs,
-            infoIntervalMs),
+            infoIntervalMs, idleInfoIntervalMs),
     _bridge(_poller, network.mqtt(), network.topics())
 {
   network.addMessageHandler(&PumpMqttBridge::onMqttMessage, &_bridge);

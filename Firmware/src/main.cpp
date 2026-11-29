@@ -55,10 +55,14 @@ const uint32_t kPumpPollIntervalMs = 60UL * 1000UL;
 // A reset command does not refresh this window.
 const uint32_t kPumpCommandTimeoutMs = 3UL * 60UL * 1000UL;
 
-// Now, cycle, and totals for each pump repeat on this period.
-// The first sample of each is sent once the state is known.
+// Now, cycle, and totals while the pump is on. The set taken when a
+// run ends waits this long too, so the sample is after the stop.
 // GET_FAULT is not on this period: it follows a fault state.
 const uint32_t kPumpInfoIntervalMs = 15UL * 1000UL;
+
+// Now, cycle, and totals while the pump stays off. The first set
+// after a run waits kPumpInfoIntervalMs instead of this gap.
+const uint32_t kPumpIdleInfoIntervalMs = 15UL * 60UL * 1000UL;
 
 // USB serial status snapshot. Reboot restores this; it is not stored.
 const uint32_t kSerialStatusIntervalMs = 10UL * 1000UL;
@@ -163,7 +167,8 @@ SolenoidModule solenoidModule(moduleBus, network, systemClock,
                               kSolenoidPollIntervalMs,
                               kSolenoidCommandTimeoutMs);
 PumpModule pumpModule(moduleBus, network, systemClock, kPumpPollIntervalMs,
-                      kPumpCommandTimeoutMs, kPumpInfoIntervalMs);
+                      kPumpCommandTimeoutMs, kPumpInfoIntervalMs,
+                      kPumpIdleInfoIntervalMs);
 
 
 // ========== Serial console and programming ==========
