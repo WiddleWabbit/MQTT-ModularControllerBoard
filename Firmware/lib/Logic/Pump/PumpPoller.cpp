@@ -67,7 +67,10 @@ void PumpPoller::update()
  * Records the desired on/off state for one module. Does not touch
  * I2C. Restarts the command-absence timer. An on command also
  * requests SET_PUMP on at the next pass, including when the pump
- * is already on. A later command for the same slot replaces this one.
+ * is already on, and starts the info period when it is not already
+ * running. A repeated on leaves that period where it is. Off does
+ * not start the closing reads. A later command for the same slot
+ * replaces this one.
  *
  * @param moduleSlot Firmware slot 0..3.
  * @param on True commands on.
@@ -91,6 +94,7 @@ bool PumpPoller::commandState(uint8_t moduleSlot, bool on)
   {
     intent.refreshNow = true;
     intent.refreshAttempts = 0;
+    _startPeriodic(moduleSlot);
   }
   else
   {
@@ -472,6 +476,10 @@ void PumpPoller::_clearCache(uint8_t moduleSlot)
   runtime.readAttempts = 0;
   runtime.readRetryAt = 0;
   runtime.nextPollAt = 0;
+  runtime.infoMode = InfoMode::Idle;
+  runtime.nowOwed = false;
+  runtime.cycleOwed = false;
+  runtime.totalsOwed = false;
   runtime.nowKnown = false;
   runtime.now = PumpNow();
   runtime.nowRevision = 0;
@@ -887,9 +895,11 @@ void PumpPoller::_rememberState(uint8_t moduleSlot, PumpState state,
   SlotRuntime& runtime = _runtime[moduleSlot];
   const bool wasFault =
       runtime.stateKnown && runtime.state == PumpState::Fault;
+  const bool wasKnown = runtime.stateKnown;
   runtime.stateKnown = true;
   runtime.state = state;
   runtime.revision = _bumpRevision(runtime.revision);
+  _followInfo(moduleSlot, state, wasKnown);
   if (state == PumpState::Fault)
   {
     if (!wasFault)
@@ -1021,6 +1031,9 @@ bool PumpPoller::_serviceFault()
 /**
  * Reads one due now, cycle, or totals sample. Now is first, then
  * cycle, then totals. An earlier slot is served before a later one.
+ * Periodic reads follow the info interval. A closing set ignores
+ * that interval and stops when each record has succeeded or been
+ * given up.
  *
  * @return True when an info read was issued.
  */
@@ -1029,59 +1042,44 @@ bool PumpPoller::_serviceInfo()
   for (uint8_t slot = 0; slot < module_protocol::kSlotCount; ++slot)
   {
     SlotRuntime& runtime = _runtime[slot];
-    if (!_isActivePump(slot) || !runtime.stateKnown)
+    if (!_isActivePump(slot) || !runtime.stateKnown ||
+        runtime.infoMode == InfoMode::Idle)
     {
+      continue;
+    }
+    if (runtime.infoMode == InfoMode::Closing)
+    {
+      if (runtime.nowOwed)
+      {
+        _queryNow(slot, true);
+        return true;
+      }
+      if (runtime.cycleOwed)
+      {
+        _queryCycle(slot, true);
+        return true;
+      }
+      if (runtime.totalsOwed)
+      {
+        _queryTotals(slot, true);
+        return true;
+      }
+      runtime.infoMode = InfoMode::Idle;
       continue;
     }
     if (_isDue(runtime.nextNowAt))
     {
-      const PumpNowResult reading = queryPumpNow(_moduleHost, slot);
-      if (reading.status == PumpQueryStatus::Ok)
-      {
-        runtime.now = reading.sample;
-        runtime.nowKnown = true;
-        runtime.nowAttempts = 0;
-        runtime.nextNowAt = _clock.millis() + _infoIntervalMs;
-        runtime.nowRevision = _bumpRevision(runtime.nowRevision);
-      }
-      else
-      {
-        _failInfo(&runtime.nowAttempts, &runtime.nextNowAt);
-      }
+      _queryNow(slot, false);
       return true;
     }
     if (_isDue(runtime.nextCycleAt))
     {
-      const PumpCycleResult reading = queryPumpCycle(_moduleHost, slot);
-      if (reading.status == PumpQueryStatus::Ok)
-      {
-        runtime.cycle = reading.sample;
-        runtime.cycleKnown = true;
-        runtime.cycleAttempts = 0;
-        runtime.nextCycleAt = _clock.millis() + _infoIntervalMs;
-        runtime.cycleRevision = _bumpRevision(runtime.cycleRevision);
-      }
-      else
-      {
-        _failInfo(&runtime.cycleAttempts, &runtime.nextCycleAt);
-      }
+      _queryCycle(slot, false);
       return true;
     }
     if (_isDue(runtime.nextTotalsAt))
     {
-      const PumpTotalsResult reading = queryPumpTotals(_moduleHost, slot);
-      if (reading.status == PumpQueryStatus::Ok)
-      {
-        runtime.totals = reading.sample;
-        runtime.totalsKnown = true;
-        runtime.totalsAttempts = 0;
-        runtime.nextTotalsAt = _clock.millis() + _infoIntervalMs;
-        runtime.totalsRevision = _bumpRevision(runtime.totalsRevision);
-      }
-      else
-      {
-        _failInfo(&runtime.totalsAttempts, &runtime.nextTotalsAt);
-      }
+      _queryTotals(slot, false);
       return true;
     }
   }
@@ -1089,8 +1087,193 @@ bool PumpPoller::_serviceInfo()
 }
 
 /**
- * Counts a failed info or fault read. Three failures wait out the
- * info interval.
+ * Starts the repeating info period. A period that is already
+ * running keeps its due times. A known fault does not start it.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @return Nothing.
+ */
+void PumpPoller::_startPeriodic(uint8_t moduleSlot)
+{
+  SlotRuntime& runtime = _runtime[moduleSlot];
+  if (runtime.infoMode == InfoMode::Periodic)
+  {
+    return;
+  }
+  if (runtime.stateKnown && runtime.state == PumpState::Fault)
+  {
+    return;
+  }
+  runtime.infoMode = InfoMode::Periodic;
+  runtime.nowOwed = false;
+  runtime.cycleOwed = false;
+  runtime.totalsOwed = false;
+  runtime.nowAttempts = 0;
+  runtime.cycleAttempts = 0;
+  runtime.totalsAttempts = 0;
+  runtime.nextNowAt = 0;
+  runtime.nextCycleAt = 0;
+  runtime.nextTotalsAt = 0;
+}
+
+/**
+ * Owes one now, one cycle, and one totals, due on the next free
+ * passes. Replaces a repeating period.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @return Nothing.
+ */
+void PumpPoller::_startClosing(uint8_t moduleSlot)
+{
+  SlotRuntime& runtime = _runtime[moduleSlot];
+  runtime.infoMode = InfoMode::Closing;
+  runtime.nowOwed = true;
+  runtime.cycleOwed = true;
+  runtime.totalsOwed = true;
+  runtime.nowAttempts = 0;
+  runtime.cycleAttempts = 0;
+  runtime.totalsAttempts = 0;
+  runtime.nextNowAt = 0;
+  runtime.nextCycleAt = 0;
+  runtime.nextTotalsAt = 0;
+}
+
+/**
+ * Moves the info period from a stored state. On starts the
+ * repeating period. The first off or fault, and a run that leaves
+ * on, owe one closing set. A later off or fault does not.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @param state State just stored.
+ * @param wasKnown True when a state was already stored.
+ * @return Nothing.
+ */
+void PumpPoller::_followInfo(uint8_t moduleSlot, PumpState state,
+                             bool wasKnown)
+{
+  if (state == PumpState::On)
+  {
+    _startPeriodic(moduleSlot);
+    return;
+  }
+  const InfoMode mode = _runtime[moduleSlot].infoMode;
+  if (!wasKnown || mode == InfoMode::Periodic)
+  {
+    _startClosing(moduleSlot);
+  }
+}
+
+/**
+ * Reads now once. A closing failure is given up after three tries.
+ * A periodic failure waits out the info interval.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @param closing True when this read belongs to the one-shot set.
+ * @return Nothing.
+ */
+void PumpPoller::_queryNow(uint8_t moduleSlot, bool closing)
+{
+  SlotRuntime& runtime = _runtime[moduleSlot];
+  const PumpNowResult reading = queryPumpNow(_moduleHost, moduleSlot);
+  if (reading.status == PumpQueryStatus::Ok)
+  {
+    runtime.now = reading.sample;
+    runtime.nowKnown = true;
+    runtime.nowAttempts = 0;
+    runtime.nowRevision = _bumpRevision(runtime.nowRevision);
+    if (closing)
+    {
+      runtime.nowOwed = false;
+    }
+    else
+    {
+      runtime.nextNowAt = _clock.millis() + _infoIntervalMs;
+    }
+    return;
+  }
+  if (closing)
+  {
+    _failClosing(&runtime.nowAttempts, &runtime.nowOwed);
+    return;
+  }
+  _failInfo(&runtime.nowAttempts, &runtime.nextNowAt);
+}
+
+/**
+ * Reads cycle once. A closing failure is given up after three tries.
+ * A periodic failure waits out the info interval.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @param closing True when this read belongs to the one-shot set.
+ * @return Nothing.
+ */
+void PumpPoller::_queryCycle(uint8_t moduleSlot, bool closing)
+{
+  SlotRuntime& runtime = _runtime[moduleSlot];
+  const PumpCycleResult reading = queryPumpCycle(_moduleHost, moduleSlot);
+  if (reading.status == PumpQueryStatus::Ok)
+  {
+    runtime.cycle = reading.sample;
+    runtime.cycleKnown = true;
+    runtime.cycleAttempts = 0;
+    runtime.cycleRevision = _bumpRevision(runtime.cycleRevision);
+    if (closing)
+    {
+      runtime.cycleOwed = false;
+    }
+    else
+    {
+      runtime.nextCycleAt = _clock.millis() + _infoIntervalMs;
+    }
+    return;
+  }
+  if (closing)
+  {
+    _failClosing(&runtime.cycleAttempts, &runtime.cycleOwed);
+    return;
+  }
+  _failInfo(&runtime.cycleAttempts, &runtime.nextCycleAt);
+}
+
+/**
+ * Reads totals once. A closing failure is given up after three tries.
+ * A periodic failure waits out the info interval.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @param closing True when this read belongs to the one-shot set.
+ * @return Nothing.
+ */
+void PumpPoller::_queryTotals(uint8_t moduleSlot, bool closing)
+{
+  SlotRuntime& runtime = _runtime[moduleSlot];
+  const PumpTotalsResult reading = queryPumpTotals(_moduleHost, moduleSlot);
+  if (reading.status == PumpQueryStatus::Ok)
+  {
+    runtime.totals = reading.sample;
+    runtime.totalsKnown = true;
+    runtime.totalsAttempts = 0;
+    runtime.totalsRevision = _bumpRevision(runtime.totalsRevision);
+    if (closing)
+    {
+      runtime.totalsOwed = false;
+    }
+    else
+    {
+      runtime.nextTotalsAt = _clock.millis() + _infoIntervalMs;
+    }
+    return;
+  }
+  if (closing)
+  {
+    _failClosing(&runtime.totalsAttempts, &runtime.totalsOwed);
+    return;
+  }
+  _failInfo(&runtime.totalsAttempts, &runtime.nextTotalsAt);
+}
+
+/**
+ * Counts a failed periodic info read or a failed fault read.
+ * Three failures wait out the info interval.
  *
  * @param attempts Attempt counter. Reset when the wait starts.
  * @param nextAt Due time. Moved out by the info interval after
@@ -1104,6 +1287,24 @@ void PumpPoller::_failInfo(uint8_t* attempts, uint32_t* nextAt)
   {
     *attempts = 0;
     *nextAt = _clock.millis() + _infoIntervalMs;
+  }
+}
+
+/**
+ * Counts a failed read in the closing set. Three failures drop
+ * that record so a dead board does not stay in the set.
+ *
+ * @param attempts Attempt counter. Reset when the record is dropped.
+ * @param owed Cleared after three failures.
+ * @return Nothing.
+ */
+void PumpPoller::_failClosing(uint8_t* attempts, bool* owed)
+{
+  *attempts = static_cast<uint8_t>(*attempts + 1);
+  if (*attempts >= kPumpQueryAttempts)
+  {
+    *attempts = 0;
+    *owed = false;
   }
 }
 

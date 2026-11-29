@@ -16,8 +16,10 @@
  * differs. A fault is left alone until an MQTT reset. After that
  * reset, the desired state is applied when the pump is no longer
  * faulted. GET_FAULT is sent once after a state result of fault.
- * Now, cycle, and totals are read at infoIntervalMs once the state
- * is known. When no on/off command is accepted for commandTimeoutMs,
+ * Now, cycle, and totals repeat at infoIntervalMs while the pump is
+ * on. An accepted on starts that period. A pump that is off or
+ * faulted is read once, including when a run ends, and then left
+ * alone. When no on/off command is accepted for commandTimeoutMs,
  * a pump that is on is turned off. At most one I2C query per
  * update(). Does not publish MQTT.
  */
@@ -44,8 +46,10 @@ public:
    *        when a desired on/off command is accepted. A reset does
    *        not restart it. An info read does not restart it.
    * @param infoIntervalMs Period between now, cycle, and totals
-   *        reads. Zero selects kDefaultInfoIntervalMs. The first
-   *        sample of each is due once the state is known.
+   *        reads while the pump is on. Zero selects
+   *        kDefaultInfoIntervalMs. The first sample of each is due
+   *        on the free pass after an accepted on, or after the state
+   *        is observed on. Off and fault are read once.
    */
   PumpPoller(ModuleHost& moduleHost, IClock& clock,
              uint32_t pollIntervalMs = kDefaultPollIntervalMs,
@@ -64,7 +68,10 @@ public:
    * Records the desired on/off state for one module. Does not touch
    * I2C. Restarts the command-absence timer. An on command also
    * requests SET_PUMP on at the next pass, including when the pump
-   * is already on. A later command for the same slot replaces this one.
+   * is already on, and starts the info period when it is not already
+   * running. A repeated on leaves that period where it is. Off does
+   * not start the closing reads. A later command for the same slot
+   * replaces this one.
    *
    * @param moduleSlot Firmware slot 0..3.
    * @param on True commands on.
@@ -240,6 +247,18 @@ public:
   bool moduleOnline(uint8_t moduleSlot) const;
 
 private:
+  /**
+   * Which info reads are still scheduled. Idle has finished its one
+   * off or fault set. Periodic repeats while the pump is on. Closing
+   * owes one now, one cycle, and one totals, then returns to idle.
+   */
+  enum class InfoMode : uint8_t
+  {
+    Idle,
+    Periodic,
+    Closing,
+  };
+
   struct SlotRuntime
   {
     uint32_t epoch;
@@ -249,6 +268,10 @@ private:
     uint8_t readAttempts;
     uint32_t readRetryAt;
     uint32_t nextPollAt;
+    InfoMode infoMode;
+    bool nowOwed;
+    bool cycleOwed;
+    bool totalsOwed;
     bool nowKnown;
     PumpNow now;
     uint32_t nowRevision;
@@ -410,14 +433,77 @@ private:
   /**
    * Reads one due now, cycle, or totals sample. Now is first, then
    * cycle, then totals. An earlier slot is served before a later one.
+   * Periodic reads follow the info interval. A closing set ignores
+   * that interval and stops when each record has succeeded or been
+   * given up.
    *
    * @return True when an info read was issued.
    */
   bool _serviceInfo();
 
   /**
-   * Counts a failed info or fault read. Three failures wait out the
-   * info interval.
+   * Starts the repeating info period. A period that is already
+   * running keeps its due times. A known fault does not start it.
+   *
+   * @param moduleSlot Firmware slot 0..3.
+   * @return Nothing.
+   */
+  void _startPeriodic(uint8_t moduleSlot);
+
+  /**
+   * Owes one now, one cycle, and one totals, due on the next free
+   * passes. Replaces a repeating period.
+   *
+   * @param moduleSlot Firmware slot 0..3.
+   * @return Nothing.
+   */
+  void _startClosing(uint8_t moduleSlot);
+
+  /**
+   * Moves the info period from a stored state. On starts the
+   * repeating period. The first off or fault, and a run that leaves
+   * on, owe one closing set. A later off or fault does not.
+   *
+   * @param moduleSlot Firmware slot 0..3.
+   * @param state State just stored.
+   * @param wasKnown True when a state was already stored.
+   * @return Nothing.
+   */
+  void _followInfo(uint8_t moduleSlot, PumpState state, bool wasKnown);
+
+  /**
+   * Reads now once. A closing failure is given up after three tries.
+   * A periodic failure waits out the info interval.
+   *
+   * @param moduleSlot Firmware slot 0..3.
+   * @param closing True when this read belongs to the one-shot set.
+   * @return Nothing.
+   */
+  void _queryNow(uint8_t moduleSlot, bool closing);
+
+  /**
+   * Reads cycle once. A closing failure is given up after three tries.
+   * A periodic failure waits out the info interval.
+   *
+   * @param moduleSlot Firmware slot 0..3.
+   * @param closing True when this read belongs to the one-shot set.
+   * @return Nothing.
+   */
+  void _queryCycle(uint8_t moduleSlot, bool closing);
+
+  /**
+   * Reads totals once. A closing failure is given up after three tries.
+   * A periodic failure waits out the info interval.
+   *
+   * @param moduleSlot Firmware slot 0..3.
+   * @param closing True when this read belongs to the one-shot set.
+   * @return Nothing.
+   */
+  void _queryTotals(uint8_t moduleSlot, bool closing);
+
+  /**
+   * Counts a failed periodic info read or a failed fault read.
+   * Three failures wait out the info interval.
    *
    * @param attempts Attempt counter. Reset when the wait starts.
    * @param nextAt Due time. Moved out by the info interval after
@@ -425,6 +511,16 @@ private:
    * @return Nothing.
    */
   void _failInfo(uint8_t* attempts, uint32_t* nextAt);
+
+  /**
+   * Counts a failed read in the closing set. Three failures drop
+   * that record so a dead board does not stay in the set.
+   *
+   * @param attempts Attempt counter. Reset when the record is dropped.
+   * @param owed Cleared after three failures.
+   * @return Nothing.
+   */
+  void _failClosing(uint8_t* attempts, bool* owed);
 
   /**
    * Stores reason 0 after a faulted pump reports off or on.

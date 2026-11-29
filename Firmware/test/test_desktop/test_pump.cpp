@@ -513,9 +513,9 @@ void testPumpCommandSetsOnlyWhenStateDiffers()
   TEST_ASSERT_EQUAL(module_protocol::kPumpStateOn, lastTx(harness.modules, 2));
   TEST_ASSERT_EQUAL(afterOn + 1, harness.modules.bus.protocolOpCount());
 
-  const size_t afterRepeat = harness.modules.bus.protocolOpCount();
   harness.poller.update();
-  TEST_ASSERT_EQUAL(afterRepeat, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetPumpNow,
+                    lastCommand(harness.modules));
 
   harness.client.deliver(kPumpCommandTopic, "1 off");
   harness.poller.update();
@@ -726,10 +726,10 @@ void testPumpCommandTimeoutTurnsPumpOff()
   TEST_ASSERT_EQUAL(module_protocol::kCmdSetPump, lastCommand(harness.modules));
   TEST_ASSERT_EQUAL(module_protocol::kPumpStateOff, lastTx(harness.modules, 2));
   TEST_ASSERT_EQUAL(module_protocol::kPumpStateOff, harness.device.pumpState);
-
-  const size_t afterOff = harness.modules.bus.protocolOpCount();
+  drainInfo(harness);
+  const size_t afterClose = harness.modules.bus.protocolOpCount();
   harness.poller.update();
-  TEST_ASSERT_EQUAL(afterOff, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(afterClose, harness.modules.bus.protocolOpCount());
 }
 
 void testPumpCommandRefreshesAbsenceTimeout()
@@ -888,6 +888,7 @@ void testPeriodicPumpPublishEachStateAndClearOnUnplug()
   harness.bridge.update();
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/pump", "on",
                              false));
+  drainInfo(harness);
 
   harness.client.publishedMessages.clear();
   harness.clock.advance(60000);
@@ -951,15 +952,21 @@ void testPumpOnRefreshFollowsCommandAndInterval()
   harness.poller.update();
   TEST_ASSERT_EQUAL(module_protocol::kCmdSetPump, lastCommand(harness.modules));
   TEST_ASSERT_EQUAL(module_protocol::kPumpStateOff, lastTx(harness.modules, 2));
-  const size_t afterOff = harness.modules.bus.protocolOpCount();
+  drainInfo(harness);
+  const size_t afterClose = harness.modules.bus.protocolOpCount();
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(afterClose, harness.modules.bus.protocolOpCount());
   harness.clock.advance(999);
   harness.poller.update();
-  TEST_ASSERT_EQUAL(afterOff, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(afterClose, harness.modules.bus.protocolOpCount());
   harness.clock.advance(1);
   harness.poller.update();
   TEST_ASSERT_EQUAL(module_protocol::kCmdGetPumpState,
                     lastCommand(harness.modules));
   TEST_ASSERT_EQUAL(module_protocol::kPumpStateOff, harness.device.pumpState);
+  const size_t afterState = harness.modules.bus.protocolOpCount();
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(afterState, harness.modules.bus.protocolOpCount());
 }
 
 void testPumpOnRefreshRetriesAfterBusy()
@@ -1118,38 +1125,44 @@ void testPumpInfoFollowsItsOwnInterval()
                     lastCommand(harness.modules));
   drainInfo(harness);
 
-  const size_t afterBurst = harness.modules.bus.protocolOpCount();
-  harness.clock.advance(14999);
+  const size_t afterOff = harness.modules.bus.protocolOpCount();
+  harness.clock.advance(15000);
   harness.poller.update();
-  TEST_ASSERT_EQUAL(afterBurst, harness.modules.bus.protocolOpCount());
-  harness.clock.advance(1);
-  harness.poller.update();
-  TEST_ASSERT_EQUAL(module_protocol::kCmdGetPumpNow,
-                    lastCommand(harness.modules));
-  harness.poller.update();
-  TEST_ASSERT_EQUAL(module_protocol::kCmdGetPumpCycle,
-                    lastCommand(harness.modules));
-  harness.poller.update();
-  TEST_ASSERT_EQUAL(module_protocol::kCmdGetPumpTotals,
-                    lastCommand(harness.modules));
-
-  const size_t afterRepeat = harness.modules.bus.protocolOpCount();
-  harness.poller.update();
-  TEST_ASSERT_EQUAL(afterRepeat, harness.modules.bus.protocolOpCount());
-
+  TEST_ASSERT_EQUAL(afterOff, harness.modules.bus.protocolOpCount());
   harness.clock.advance(45000);
-  harness.poller.update();
-  TEST_ASSERT_EQUAL(module_protocol::kCmdGetPumpNow,
-                    lastCommand(harness.modules));
-  harness.poller.update();
-  TEST_ASSERT_EQUAL(module_protocol::kCmdGetPumpCycle,
-                    lastCommand(harness.modules));
-  harness.poller.update();
-  TEST_ASSERT_EQUAL(module_protocol::kCmdGetPumpTotals,
-                    lastCommand(harness.modules));
   harness.poller.update();
   TEST_ASSERT_EQUAL(module_protocol::kCmdGetPumpState,
                     lastCommand(harness.modules));
+  const size_t afterState = harness.modules.bus.protocolOpCount();
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(afterState, harness.modules.bus.protocolOpCount());
+
+  harness.client.deliver(kPumpCommandTopic, "1 on");
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdSetPump, lastCommand(harness.modules));
+  drainInfo(harness);
+
+  harness.client.deliver(kPumpCommandTopic, "1 on");
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdSetPump, lastCommand(harness.modules));
+  const size_t afterRefresh = harness.modules.bus.protocolOpCount();
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(afterRefresh, harness.modules.bus.protocolOpCount());
+  harness.clock.advance(14999);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(afterRefresh, harness.modules.bus.protocolOpCount());
+  harness.clock.advance(1);
+  drainInfo(harness);
+
+  harness.client.deliver(kPumpCommandTopic, "1 off");
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdSetPump, lastCommand(harness.modules));
+  TEST_ASSERT_EQUAL(module_protocol::kPumpStateOff, harness.device.pumpState);
+  drainInfo(harness);
+  const size_t afterClose = harness.modules.bus.protocolOpCount();
+  harness.clock.advance(15000);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(afterClose, harness.modules.bus.protocolOpCount());
 }
 
 void testPumpInfoServesSlotZeroBeforeSlotOne()
@@ -1204,9 +1217,12 @@ void testPumpOnAndOffDoNotReadFault()
   harness.poller.update();
   TEST_ASSERT_EQUAL(module_protocol::kCmdSetPump, lastCommand(harness.modules));
   TEST_ASSERT_EQUAL(module_protocol::kPumpStateOff, harness.device.pumpState);
-  const size_t afterOff = harness.modules.bus.protocolOpCount();
+  drainInfo(harness);
+  const size_t afterClose = harness.modules.bus.protocolOpCount();
   harness.poller.update();
-  TEST_ASSERT_EQUAL(afterOff, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(afterClose, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_NOT_EQUAL(module_protocol::kCmdGetFault,
+                        lastCommand(harness.modules));
 }
 
 void testPumpFaultReasonIsPublishedOnce()
@@ -1343,9 +1359,33 @@ void testPumpNowBusySkipsToCycleThenRetries()
   const size_t quiet = harness.modules.bus.protocolOpCount();
   harness.poller.update();
   TEST_ASSERT_EQUAL(quiet, harness.modules.bus.protocolOpCount());
-  harness.clock.advance(999);
+  harness.clock.advance(1000);
   harness.poller.update();
   TEST_ASSERT_EQUAL(quiet, harness.modules.bus.protocolOpCount());
+
+  harness.client.deliver(kPumpCommandTopic, "1 on");
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdSetPump, lastCommand(harness.modules));
+  harness.device.forceBusy = true;
+  for (int attempt = 0; attempt < 3; ++attempt)
+  {
+    harness.poller.update();
+    TEST_ASSERT_EQUAL(module_protocol::kCmdGetPumpNow,
+                      lastCommand(harness.modules));
+  }
+  harness.device.forceBusy = false;
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetPumpCycle,
+                    lastCommand(harness.modules));
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetPumpTotals,
+                    lastCommand(harness.modules));
+  const size_t waiting = harness.modules.bus.protocolOpCount();
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(waiting, harness.modules.bus.protocolOpCount());
+  harness.clock.advance(999);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(waiting, harness.modules.bus.protocolOpCount());
   harness.clock.advance(1);
   harness.poller.update();
   TEST_ASSERT_EQUAL(module_protocol::kCmdGetPumpNow,
