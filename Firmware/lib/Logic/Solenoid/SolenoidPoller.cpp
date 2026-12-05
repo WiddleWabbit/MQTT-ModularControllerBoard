@@ -4,12 +4,18 @@
 
 SolenoidPoller::SolenoidPoller(ModuleHost& moduleHost, IClock& clock,
                                uint32_t pollIntervalMs,
-                               uint32_t commandTimeoutMs)
+                               uint32_t commandTimeoutMs,
+                               uint32_t infoIntervalMs,
+                               uint32_t idleInfoIntervalMs)
   : _moduleHost(moduleHost),
     _clock(clock),
     _intervalMs(pollIntervalMs == 0 ? kDefaultPollIntervalMs : pollIntervalMs),
     _commandTimeoutMs(commandTimeoutMs == 0 ? kDefaultCommandTimeoutMs
                                             : commandTimeoutMs),
+    _infoIntervalMs(infoIntervalMs == 0 ? kDefaultInfoIntervalMs
+                                        : infoIntervalMs),
+    _idleInfoIntervalMs(idleInfoIntervalMs == 0 ? kDefaultIdleInfoIntervalMs
+                                                : idleInfoIntervalMs),
     _silenceStarted(false),
     _silenceAnchor(0),
     _failsafeActive(false)
@@ -38,7 +44,23 @@ void SolenoidPoller::update()
   {
     return;
   }
+  if (_serviceFault())
+  {
+    return;
+  }
+  if (_serviceReset())
+  {
+    return;
+  }
   if (_serviceApply())
+  {
+    return;
+  }
+  if (_continueCycle())
+  {
+    return;
+  }
+  if (_serviceInfo())
   {
     return;
   }
@@ -81,6 +103,26 @@ bool SolenoidPoller::commandStates(uint8_t moduleSlot, const bool* desiredOn,
   intent.applying = false;
   intent.index = 0;
   intent.attempts = 0;
+  return true;
+}
+
+/**
+ * Records a reset for one output. Does not touch I2C and does not
+ * restart the absence window.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @param solenoidIndex Zero-based output.
+ * @return False when the slot or index is out of range.
+ */
+bool SolenoidPoller::commandReset(uint8_t moduleSlot, uint8_t solenoidIndex)
+{
+  if (moduleSlot >= module_protocol::kSlotCount ||
+      solenoidIndex >= module_protocol::kMaxSolenoidsPerModule)
+  {
+    return false;
+  }
+  _intent[moduleSlot].resetPending[solenoidIndex] = true;
+  _intent[moduleSlot].resetAttempts = 0;
   return true;
 }
 
@@ -182,6 +224,210 @@ uint32_t SolenoidPoller::commandTimeoutMs() const
   return _commandTimeoutMs;
 }
 
+/**
+ * Reads the cycle and totals interval used while an output is on.
+ *
+ * @return Interval in milliseconds.
+ */
+uint32_t SolenoidPoller::infoIntervalMs() const
+{
+  return _infoIntervalMs;
+}
+
+/**
+ * Reads the cycle and totals interval used while an output is off.
+ *
+ * @return Interval in milliseconds.
+ */
+uint32_t SolenoidPoller::idleInfoIntervalMs() const
+{
+  return _idleInfoIntervalMs;
+}
+
+/**
+ * Reports whether a cycle sample is stored for the current identity.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @param solenoidIndex Zero-based output.
+ * @return True when a sample can be published.
+ */
+bool SolenoidPoller::cycleKnown(uint8_t moduleSlot,
+                                uint8_t solenoidIndex) const
+{
+  if (moduleSlot >= module_protocol::kSlotCount ||
+      solenoidIndex >= module_protocol::kMaxSolenoidsPerModule ||
+      !_isActiveSolenoid(moduleSlot))
+  {
+    return false;
+  }
+  return _runtime[moduleSlot].outputs[solenoidIndex].cycleKnown;
+}
+
+/**
+ * Reads the cached cycle sample.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @param solenoidIndex Zero-based output.
+ * @param sample Set when a sample is stored.
+ * @return False when no sample is stored.
+ */
+bool SolenoidPoller::solenoidCycle(uint8_t moduleSlot, uint8_t solenoidIndex,
+                                   SolenoidCycle* sample) const
+{
+  if (sample == nullptr || !cycleKnown(moduleSlot, solenoidIndex))
+  {
+    return false;
+  }
+  *sample = _runtime[moduleSlot].outputs[solenoidIndex].cycle;
+  return true;
+}
+
+/**
+ * Reads how many cycle samples have been stored.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @param solenoidIndex Zero-based output.
+ * @return Generation, or 0 when none has been stored.
+ */
+uint32_t SolenoidPoller::cycleRevision(uint8_t moduleSlot,
+                                       uint8_t solenoidIndex) const
+{
+  if (moduleSlot >= module_protocol::kSlotCount ||
+      solenoidIndex >= module_protocol::kMaxSolenoidsPerModule)
+  {
+    return 0;
+  }
+  return _runtime[moduleSlot].outputs[solenoidIndex].cycleRevision;
+}
+
+/**
+ * Reports whether a totals sample is stored for the current identity.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @param solenoidIndex Zero-based output.
+ * @return True when a sample can be published.
+ */
+bool SolenoidPoller::totalsKnown(uint8_t moduleSlot,
+                                 uint8_t solenoidIndex) const
+{
+  if (moduleSlot >= module_protocol::kSlotCount ||
+      solenoidIndex >= module_protocol::kMaxSolenoidsPerModule ||
+      !_isActiveSolenoid(moduleSlot))
+  {
+    return false;
+  }
+  return _runtime[moduleSlot].outputs[solenoidIndex].totalsKnown;
+}
+
+/**
+ * Reads the cached totals sample.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @param solenoidIndex Zero-based output.
+ * @param sample Set when a sample is stored.
+ * @return False when no sample is stored.
+ */
+bool SolenoidPoller::solenoidTotals(uint8_t moduleSlot, uint8_t solenoidIndex,
+                                    SolenoidTotals* sample) const
+{
+  if (sample == nullptr || !totalsKnown(moduleSlot, solenoidIndex))
+  {
+    return false;
+  }
+  *sample = _runtime[moduleSlot].outputs[solenoidIndex].totals;
+  return true;
+}
+
+/**
+ * Reads how many totals samples have been stored.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @param solenoidIndex Zero-based output.
+ * @return Generation, or 0 when none has been stored.
+ */
+uint32_t SolenoidPoller::totalsRevision(uint8_t moduleSlot,
+                                        uint8_t solenoidIndex) const
+{
+  if (moduleSlot >= module_protocol::kSlotCount ||
+      solenoidIndex >= module_protocol::kMaxSolenoidsPerModule)
+  {
+    return 0;
+  }
+  return _runtime[moduleSlot].outputs[solenoidIndex].totalsRevision;
+}
+
+/**
+ * Reports whether the fault list can be published.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @return True when every current fault has a stored reason.
+ */
+bool SolenoidPoller::faultReportKnown(uint8_t moduleSlot) const
+{
+  if (moduleSlot >= module_protocol::kSlotCount ||
+      !_isActiveSolenoid(moduleSlot))
+  {
+    return false;
+  }
+  const SlotRuntime& runtime = _runtime[moduleSlot];
+  if (runtime.faultRevision == 0 || !runtime.countKnown)
+  {
+    return false;
+  }
+  for (uint8_t index = 0; index < runtime.count; ++index)
+  {
+    const Output& output = runtime.outputs[index];
+    if (output.known && output.state == SolenoidOutputState::Fault &&
+        !output.faultKnown)
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Reads the fault-list generation.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @return Generation, or 0 when the list has not been stored.
+ */
+uint32_t SolenoidPoller::faultRevision(uint8_t moduleSlot) const
+{
+  if (moduleSlot >= module_protocol::kSlotCount)
+  {
+    return 0;
+  }
+  return _runtime[moduleSlot].faultRevision;
+}
+
+/**
+ * Reads one stored fault reason.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @param solenoidIndex Zero-based output.
+ * @param reason Set when the list has been stored.
+ * @return False when the list is not stored or the index is
+ *         outside the count.
+ */
+bool SolenoidPoller::faultReason(uint8_t moduleSlot, uint8_t solenoidIndex,
+                                 uint8_t* reason) const
+{
+  if (reason == nullptr || moduleSlot >= module_protocol::kSlotCount ||
+      !_isActiveSolenoid(moduleSlot))
+  {
+    return false;
+  }
+  const SlotRuntime& runtime = _runtime[moduleSlot];
+  if (runtime.faultRevision == 0 || !runtime.countKnown ||
+      solenoidIndex >= runtime.count)
+  {
+    return false;
+  }
+  *reason = runtime.faultReason[solenoidIndex];
+  return true;
+}
+
 
 // ========== Session Sync ==========
 
@@ -249,12 +495,15 @@ void SolenoidPoller::_clearCache(uint8_t moduleSlot)
   runtime.index = 0;
   runtime.stepAttempts = 0;
   runtime.nextPollAt = 0;
+  runtime.faultRefresh = false;
+  runtime.faultRevision = 0;
+  runtime.faultAttempts = 0;
+  runtime.faultRetryAt = 0;
   for (uint8_t index = 0; index < module_protocol::kMaxSolenoidsPerModule;
        ++index)
   {
-    runtime.outputs[index].known = false;
-    runtime.outputs[index].state = SolenoidOutputState::Off;
-    runtime.outputs[index].revision = 0;
+    runtime.faultReason[index] = module_protocol::kFaultNone;
+    _blankOutput(runtime.outputs[index]);
   }
 }
 
@@ -273,11 +522,13 @@ void SolenoidPoller::_clearIntent(uint8_t moduleSlot)
   intent.applying = false;
   intent.index = 0;
   intent.attempts = 0;
+  intent.resetAttempts = 0;
   for (uint8_t index = 0; index < module_protocol::kMaxSolenoidsPerModule;
        ++index)
   {
     intent.desiredOn[index] = false;
     intent.deliver[index] = false;
+    intent.resetPending[index] = false;
   }
 }
 
@@ -397,6 +648,10 @@ bool SolenoidPoller::_serviceCount()
     runtime.nextPollAt = 0;
     return true;
   }
+  if (!_failed(count.status))
+  {
+    return true;
+  }
 
   runtime.countAttempts = static_cast<uint8_t>(runtime.countAttempts + 1);
   if (runtime.countAttempts >= kSolenoidQueryAttempts)
@@ -464,6 +719,10 @@ bool SolenoidPoller::_serviceApply()
         intent.attempts = 0;
         return true;
       }
+      if (!_failed(reading.status))
+      {
+        return true;
+      }
       intent.attempts = static_cast<uint8_t>(intent.attempts + 1);
       if (intent.attempts >= kSolenoidQueryAttempts)
       {
@@ -475,6 +734,7 @@ bool SolenoidPoller::_serviceApply()
     const bool deliver = intent.kind == IntentKind::States &&
                          intent.deliver[intent.index];
     if (output.state == SolenoidOutputState::Disconnected ||
+        output.state == SolenoidOutputState::Fault ||
         (_matches(slot, intent.index) && !deliver))
     {
       _advanceApply(slot);
@@ -490,7 +750,9 @@ bool SolenoidPoller::_serviceApply()
       {
         _postponePoll(slot);
       }
-      if (_matches(slot, intent.index))
+      if (_matches(slot, intent.index) ||
+          written.state == SolenoidOutputState::Fault ||
+          written.state == SolenoidOutputState::Disconnected)
       {
         _advanceApply(slot);
       }
@@ -502,6 +764,10 @@ bool SolenoidPoller::_serviceApply()
           _advanceApply(slot);
         }
       }
+      return true;
+    }
+    if (!_failed(written.status))
+    {
       return true;
     }
     intent.attempts = static_cast<uint8_t>(intent.attempts + 1);
@@ -643,7 +909,9 @@ bool SolenoidPoller::_matches(uint8_t moduleSlot, uint8_t solenoidIndex) const
 }
 
 /**
- * Stores a state result.
+ * Stores a state result. Off, while the command still wants that
+ * output on, is queued again. A walk that has already passed the
+ * output returns to it.
  *
  * @param moduleSlot Firmware slot 0..3.
  * @param solenoidIndex Zero-based output.
@@ -654,13 +922,12 @@ void SolenoidPoller::_rememberState(uint8_t moduleSlot, uint8_t solenoidIndex,
                                     SolenoidOutputState state)
 {
   Output& output = _runtime[moduleSlot].outputs[solenoidIndex];
+  const bool wasKnown = output.known;
+  _noteFault(moduleSlot, solenoidIndex, state);
   output.known = true;
   output.state = state;
-  output.revision += 1;
-  if (output.revision == 0)
-  {
-    output.revision = 1;
-  }
+  output.revision = _bump(output.revision);
+  _followInfo(moduleSlot, solenoidIndex, state, wasKnown);
   if (_intent[moduleSlot].kind == IntentKind::AllOff &&
       state == SolenoidOutputState::On && !_intent[moduleSlot].applying)
   {
@@ -668,15 +935,105 @@ void SolenoidPoller::_rememberState(uint8_t moduleSlot, uint8_t solenoidIndex,
   }
   if (_intent[moduleSlot].kind == IntentKind::States &&
       _intent[moduleSlot].desiredOn[solenoidIndex] &&
-      state == SolenoidOutputState::Off && !_intent[moduleSlot].applying)
+      state == SolenoidOutputState::Off)
   {
-    _intent[moduleSlot].deliver[solenoidIndex] = true;
-    _intent[moduleSlot].pending = true;
+    Intent& intent = _intent[moduleSlot];
+    intent.deliver[solenoidIndex] = true;
+    intent.pending = true;
+    if (intent.applying && intent.index > solenoidIndex)
+    {
+      intent.index = solenoidIndex;
+      intent.attempts = 0;
+    }
   }
 }
 
 
 // ========== Count And Periodic ==========
+
+/**
+ * Continues a state cycle that has already started. A new cycle
+ * waits behind a due report.
+ *
+ * @return True when a state step was issued.
+ */
+bool SolenoidPoller::_continueCycle()
+{
+  for (uint8_t slot = 0; slot < module_protocol::kSlotCount; ++slot)
+  {
+    if (_runtime[slot].inCycle)
+    {
+      return _stepPeriodic(slot);
+    }
+  }
+  return false;
+}
+
+/**
+ * Reads one due cycle or totals sample. Cycle is first, then totals.
+ * An earlier slot and an earlier index are served first. On reads
+ * follow the info interval. Off reads follow the idle interval,
+ * after one info-interval wait when a hold has just ended. A fault
+ * set stops when each record has succeeded or been given up.
+ *
+ * @return True when a report read was issued.
+ */
+bool SolenoidPoller::_serviceInfo()
+{
+  for (uint8_t slot = 0; slot < module_protocol::kSlotCount; ++slot)
+  {
+    SlotRuntime& runtime = _runtime[slot];
+    if (!_isActiveSolenoid(slot) || !runtime.countKnown)
+    {
+      continue;
+    }
+    for (uint8_t index = 0; index < runtime.count; ++index)
+    {
+      Output& output = runtime.outputs[index];
+      if (output.infoMode == InfoMode::Idle)
+      {
+        continue;
+      }
+      if (output.infoMode == InfoMode::Closing)
+      {
+        if (output.cycleOwed)
+        {
+          if (!_isDue(output.nextCycleAt))
+          {
+            continue;
+          }
+          _queryCycle(slot, index, true, 0);
+          return true;
+        }
+        if (output.totalsOwed)
+        {
+          if (!_isDue(output.nextTotalsAt))
+          {
+            continue;
+          }
+          _queryTotals(slot, index, true, 0);
+          return true;
+        }
+        output.infoMode = InfoMode::Idle;
+        continue;
+      }
+      const uint32_t repeat = output.infoMode == InfoMode::Off
+                                  ? _idleInfoIntervalMs
+                                  : _infoIntervalMs;
+      if (_isDue(output.nextCycleAt))
+      {
+        _queryCycle(slot, index, false, repeat);
+        return true;
+      }
+      if (_isDue(output.nextTotalsAt))
+      {
+        _queryTotals(slot, index, false, repeat);
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 /**
  * Reads the next due output, or sends SET on when that output is
@@ -691,7 +1048,18 @@ bool SolenoidPoller::_servicePeriodic()
   {
     return false;
   }
-  SlotRuntime& runtime = _runtime[slot];
+  return _stepPeriodic(static_cast<uint8_t>(slot));
+}
+
+/**
+ * Issues the periodic step for one slot.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @return True when a query was issued.
+ */
+bool SolenoidPoller::_stepPeriodic(uint8_t moduleSlot)
+{
+  SlotRuntime& runtime = _runtime[moduleSlot];
   if (!runtime.inCycle)
   {
     runtime.inCycle = true;
@@ -700,18 +1068,20 @@ bool SolenoidPoller::_servicePeriodic()
   }
 
   const Output& output = runtime.outputs[runtime.index];
-  const bool refreshOn = _intent[slot].kind == IntentKind::States &&
-                         _desiredOn(static_cast<uint8_t>(slot), runtime.index) &&
+  const bool refreshOn = _intent[moduleSlot].kind == IntentKind::States &&
+                         _desiredOn(moduleSlot, runtime.index) &&
                          output.known &&
                          output.state == SolenoidOutputState::On;
   const SolenoidStateResult reading = refreshOn
-      ? setSolenoid(_moduleHost, static_cast<uint8_t>(slot), runtime.index,
-                    true)
-      : querySolenoidState(_moduleHost, static_cast<uint8_t>(slot),
-                           runtime.index);
+      ? setSolenoid(_moduleHost, moduleSlot, runtime.index, true)
+      : querySolenoidState(_moduleHost, moduleSlot, runtime.index);
   if (reading.status == SolenoidQueryStatus::Ok)
   {
-    _rememberState(static_cast<uint8_t>(slot), runtime.index, reading.state);
+    _rememberState(moduleSlot, runtime.index, reading.state);
+  }
+  else if (!_failed(reading.status))
+  {
+    return true;
   }
   else
   {
@@ -722,7 +1092,7 @@ bool SolenoidPoller::_servicePeriodic()
     }
   }
   runtime.stepAttempts = 0;
-  _advancePeriodic(static_cast<uint8_t>(slot));
+  _advancePeriodic(moduleSlot);
   return true;
 }
 
@@ -783,4 +1153,502 @@ void SolenoidPoller::_advancePeriodic(uint8_t moduleSlot)
     runtime.index = 0;
     runtime.nextPollAt = _clock.millis() + _intervalMs;
   }
+}
+
+
+// ========== Fault And Reports ==========
+
+/**
+ * Sends GET_FAULT when a faulted output has no stored reason, or
+ * when a reset asked for a fresh list.
+ *
+ * @return True when a fault read was issued.
+ */
+bool SolenoidPoller::_serviceFault()
+{
+  for (uint8_t slot = 0; slot < module_protocol::kSlotCount; ++slot)
+  {
+    if (!_needsFaultRead(slot))
+    {
+      continue;
+    }
+    SlotRuntime& runtime = _runtime[slot];
+    const SolenoidFaultResult reading =
+        querySolenoidFault(_moduleHost, slot, runtime.count);
+    if (reading.status == SolenoidQueryStatus::Ok)
+    {
+      for (uint8_t index = 0; index < runtime.count; ++index)
+      {
+        runtime.faultReason[index] = reading.report.reason[index];
+        runtime.outputs[index].faultKnown = true;
+      }
+      runtime.faultRefresh = false;
+      runtime.faultAttempts = 0;
+      runtime.faultRetryAt = 0;
+      runtime.faultRevision = _bump(runtime.faultRevision);
+      return true;
+    }
+    if (!_failed(reading.status))
+    {
+      return true;
+    }
+    runtime.faultAttempts = static_cast<uint8_t>(runtime.faultAttempts + 1);
+    if (runtime.faultAttempts >= kSolenoidQueryAttempts)
+    {
+      runtime.faultAttempts = 0;
+      runtime.faultRetryAt = _clock.millis() + _intervalMs;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Sends RESET_SOLENOID for one accepted reset.
+ *
+ * @return True when a reset was issued.
+ */
+bool SolenoidPoller::_serviceReset()
+{
+  for (uint8_t slot = 0; slot < module_protocol::kSlotCount; ++slot)
+  {
+    if (!_isActiveSolenoid(slot) || !_runtime[slot].countKnown)
+    {
+      continue;
+    }
+    Intent& intent = _intent[slot];
+    SlotRuntime& runtime = _runtime[slot];
+    for (uint8_t index = 0; index < module_protocol::kMaxSolenoidsPerModule;
+         ++index)
+    {
+      if (!intent.resetPending[index])
+      {
+        continue;
+      }
+      if (index >= runtime.count)
+      {
+        intent.resetPending[index] = false;
+        continue;
+      }
+      const SolenoidStateResult written =
+          resetSolenoid(_moduleHost, slot, index);
+      if (written.status == SolenoidQueryStatus::Ok)
+      {
+        _rememberState(slot, index, written.state);
+        runtime.faultRefresh = true;
+        runtime.faultAttempts = 0;
+        runtime.faultRetryAt = 0;
+        intent.resetPending[index] = false;
+        intent.resetAttempts = 0;
+        return true;
+      }
+      if (!_failed(written.status))
+      {
+        return true;
+      }
+      intent.resetAttempts = static_cast<uint8_t>(intent.resetAttempts + 1);
+      if (intent.resetAttempts >= kSolenoidQueryAttempts)
+      {
+        intent.resetAttempts = 0;
+        intent.resetPending[index] = false;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Reports whether a status should spend one of the three tries.
+ * Busy does not.
+ *
+ * @param status Query status.
+ * @return True when the status is a failed attempt.
+ */
+bool SolenoidPoller::_failed(SolenoidQueryStatus status) const
+{
+  return status != SolenoidQueryStatus::Ok &&
+         status != SolenoidQueryStatus::Busy;
+}
+
+/**
+ * Increases a sample generation. Zero is reserved for "none stored".
+ *
+ * @param revision Current generation.
+ * @return The next generation.
+ */
+uint32_t SolenoidPoller::_bump(uint32_t revision) const
+{
+  revision += 1;
+  if (revision == 0)
+  {
+    revision = 1;
+  }
+  return revision;
+}
+
+/**
+ * Notes a transition into or out of fault before the state is stored.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @param solenoidIndex Zero-based output.
+ * @param state State about to be stored.
+ * @return Nothing.
+ */
+void SolenoidPoller::_noteFault(uint8_t moduleSlot, uint8_t solenoidIndex,
+                                SolenoidOutputState state)
+{
+  Output& output = _runtime[moduleSlot].outputs[solenoidIndex];
+  const bool wasFault = output.known &&
+                        output.state == SolenoidOutputState::Fault;
+  const bool nowFault = state == SolenoidOutputState::Fault;
+  if (wasFault && !nowFault)
+  {
+    _storeFaultNone(moduleSlot, solenoidIndex);
+    return;
+  }
+  if (nowFault && !wasFault)
+  {
+    SlotRuntime& runtime = _runtime[moduleSlot];
+    output.faultKnown = false;
+    runtime.faultAttempts = 0;
+    runtime.faultRetryAt = 0;
+  }
+}
+
+/**
+ * Stores reason 0 for one output. Does not send GET_FAULT.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @param solenoidIndex Zero-based output.
+ * @return Nothing.
+ */
+void SolenoidPoller::_storeFaultNone(uint8_t moduleSlot, uint8_t solenoidIndex)
+{
+  SlotRuntime& runtime = _runtime[moduleSlot];
+  runtime.faultReason[solenoidIndex] = module_protocol::kFaultNone;
+  runtime.outputs[solenoidIndex].faultKnown = true;
+  runtime.faultAttempts = 0;
+  runtime.faultRetryAt = 0;
+  runtime.faultRevision = _bump(runtime.faultRevision);
+}
+
+/**
+ * Reports whether this slot should send GET_FAULT now.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @return True when a fault read is due.
+ */
+bool SolenoidPoller::_needsFaultRead(uint8_t moduleSlot) const
+{
+  if (!_isActiveSolenoid(moduleSlot) || !_runtime[moduleSlot].countKnown ||
+      !_isDue(_runtime[moduleSlot].faultRetryAt))
+  {
+    return false;
+  }
+  const SlotRuntime& runtime = _runtime[moduleSlot];
+  if (runtime.faultRefresh)
+  {
+    return true;
+  }
+  for (uint8_t index = 0; index < runtime.count; ++index)
+  {
+    const Output& output = runtime.outputs[index];
+    if (output.known && output.state == SolenoidOutputState::Fault &&
+        !output.faultKnown)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Moves the report period from a stored state.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @param solenoidIndex Zero-based output.
+ * @param state State just stored.
+ * @param wasKnown True when a state was already stored.
+ * @return Nothing.
+ */
+void SolenoidPoller::_followInfo(uint8_t moduleSlot, uint8_t solenoidIndex,
+                                 SolenoidOutputState state, bool wasKnown)
+{
+  Output& output = _runtime[moduleSlot].outputs[solenoidIndex];
+  if (state == SolenoidOutputState::On)
+  {
+    _startPeriodic(output);
+    return;
+  }
+  if (state == SolenoidOutputState::Disconnected)
+  {
+    output.infoMode = InfoMode::Idle;
+    output.cycleOwed = false;
+    output.totalsOwed = false;
+    return;
+  }
+  const InfoMode mode = output.infoMode;
+  if (state == SolenoidOutputState::Off)
+  {
+    if (mode == InfoMode::Off)
+    {
+      return;
+    }
+    if (mode == InfoMode::Closing)
+    {
+      output.infoMode = InfoMode::Off;
+      output.cycleAttempts = 0;
+      output.totalsAttempts = 0;
+      if (!output.cycleOwed)
+      {
+        output.nextCycleAt = _clock.millis() + _idleInfoIntervalMs;
+      }
+      if (!output.totalsOwed)
+      {
+        output.nextTotalsAt = _clock.millis() + _idleInfoIntervalMs;
+      }
+      return;
+    }
+    _startOff(output, wasKnown && mode == InfoMode::Periodic);
+    return;
+  }
+  if (mode == InfoMode::Periodic)
+  {
+    _startClosing(output, true);
+    return;
+  }
+  if (mode != InfoMode::Closing)
+  {
+    _startClosing(output, false);
+  }
+}
+
+/**
+ * Starts the repeating on period. A period that is already running
+ * keeps its due times.
+ *
+ * @param output Output cache.
+ * @return Nothing.
+ */
+void SolenoidPoller::_startPeriodic(Output& output)
+{
+  if (output.infoMode == InfoMode::Periodic)
+  {
+    return;
+  }
+  output.infoMode = InfoMode::Periodic;
+  output.cycleOwed = false;
+  output.totalsOwed = false;
+  output.cycleAttempts = 0;
+  output.totalsAttempts = 0;
+  output.nextCycleAt = 0;
+  output.nextTotalsAt = 0;
+}
+
+/**
+ * Owes one cycle and one totals. delay waits out the on interval.
+ *
+ * @param output Output cache.
+ * @param delay True to wait the on interval. False is due now.
+ * @return Nothing.
+ */
+void SolenoidPoller::_startClosing(Output& output, bool delay)
+{
+  const uint32_t due = delay ? _clock.millis() + _infoIntervalMs : 0;
+  output.infoMode = InfoMode::Closing;
+  output.cycleOwed = true;
+  output.totalsOwed = true;
+  output.cycleAttempts = 0;
+  output.totalsAttempts = 0;
+  output.nextCycleAt = due;
+  output.nextTotalsAt = due;
+}
+
+/**
+ * Repeats cycle and totals while the output is off.
+ *
+ * @param output Output cache.
+ * @param delay True to wait the on interval. False is due now.
+ * @return Nothing.
+ */
+void SolenoidPoller::_startOff(Output& output, bool delay)
+{
+  if (output.infoMode == InfoMode::Off)
+  {
+    return;
+  }
+  const uint32_t due = delay ? _clock.millis() + _infoIntervalMs : 0;
+  output.infoMode = InfoMode::Off;
+  output.cycleOwed = false;
+  output.totalsOwed = false;
+  output.cycleAttempts = 0;
+  output.totalsAttempts = 0;
+  output.nextCycleAt = due;
+  output.nextTotalsAt = due;
+}
+
+/**
+ * Reads cycle once.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @param solenoidIndex Zero-based output.
+ * @param once True when this read belongs to the fault set.
+ * @param repeatMs Gap after success, and after three failures,
+ *        when once is false.
+ * @return Nothing.
+ */
+void SolenoidPoller::_queryCycle(uint8_t moduleSlot, uint8_t solenoidIndex,
+                                 bool once, uint32_t repeatMs)
+{
+  Output& output = _runtime[moduleSlot].outputs[solenoidIndex];
+  const SolenoidCycleResult reading =
+      querySolenoidCycle(_moduleHost, moduleSlot, solenoidIndex);
+  if (reading.status == SolenoidQueryStatus::Ok)
+  {
+    output.cycle = reading.sample;
+    output.cycleKnown = true;
+    output.cycleAttempts = 0;
+    output.cycleRevision = _bump(output.cycleRevision);
+    if (once)
+    {
+      output.cycleOwed = false;
+    }
+    else
+    {
+      output.nextCycleAt = _clock.millis() + repeatMs;
+    }
+    return;
+  }
+  if (!_failed(reading.status))
+  {
+    return;
+  }
+  if (once)
+  {
+    _failClosing(&output.cycleAttempts, &output.cycleOwed);
+    return;
+  }
+  _failInfo(&output.cycleAttempts, &output.nextCycleAt, repeatMs);
+}
+
+/**
+ * Reads totals once.
+ *
+ * @param moduleSlot Firmware slot 0..3.
+ * @param solenoidIndex Zero-based output.
+ * @param once True when this read belongs to the fault set.
+ * @param repeatMs Gap after success, and after three failures,
+ *        when once is false.
+ * @return Nothing.
+ */
+void SolenoidPoller::_queryTotals(uint8_t moduleSlot, uint8_t solenoidIndex,
+                                  bool once, uint32_t repeatMs)
+{
+  Output& output = _runtime[moduleSlot].outputs[solenoidIndex];
+  const SolenoidTotalsResult reading =
+      querySolenoidTotals(_moduleHost, moduleSlot, solenoidIndex);
+  if (reading.status == SolenoidQueryStatus::Ok)
+  {
+    output.totals = reading.sample;
+    output.totalsKnown = true;
+    output.totalsAttempts = 0;
+    output.totalsRevision = _bump(output.totalsRevision);
+    if (once)
+    {
+      output.totalsOwed = false;
+    }
+    else
+    {
+      output.nextTotalsAt = _clock.millis() + repeatMs;
+    }
+    return;
+  }
+  if (!_failed(reading.status))
+  {
+    return;
+  }
+  if (once)
+  {
+    _failClosing(&output.totalsAttempts, &output.totalsOwed);
+    return;
+  }
+  _failInfo(&output.totalsAttempts, &output.nextTotalsAt, repeatMs);
+}
+
+/**
+ * Counts a failed repeating report read. Three failures wait out
+ * intervalMs.
+ *
+ * @param attempts Attempt counter. Reset when the wait starts.
+ * @param nextAt Due time. Moved out by intervalMs after three
+ *        failures.
+ * @param intervalMs Wait after the third failure.
+ * @return Nothing.
+ */
+void SolenoidPoller::_failInfo(uint8_t* attempts, uint32_t* nextAt,
+                               uint32_t intervalMs)
+{
+  *attempts = static_cast<uint8_t>(*attempts + 1);
+  if (*attempts >= kSolenoidQueryAttempts)
+  {
+    *attempts = 0;
+    *nextAt = _clock.millis() + intervalMs;
+  }
+}
+
+/**
+ * Counts a failed read in the closing set. Three failures drop
+ * that record.
+ *
+ * @param attempts Attempt counter. Reset when the record is dropped.
+ * @param owed Cleared after three failures.
+ * @return Nothing.
+ */
+void SolenoidPoller::_failClosing(uint8_t* attempts, bool* owed)
+{
+  *attempts = static_cast<uint8_t>(*attempts + 1);
+  if (*attempts >= kSolenoidQueryAttempts)
+  {
+    *attempts = 0;
+    *owed = false;
+  }
+}
+
+/**
+ * Clears one output's cached state and report schedule.
+ *
+ * @param output Output cache.
+ * @return Nothing.
+ */
+void SolenoidPoller::_blankOutput(Output& output)
+{
+  output.known = false;
+  output.state = SolenoidOutputState::Off;
+  output.revision = 0;
+  output.faultKnown = false;
+  output.infoMode = InfoMode::Idle;
+  output.cycleOwed = false;
+  output.totalsOwed = false;
+  output.cycleKnown = false;
+  output.cycle.phase = module_protocol::kSolenoidCycleNone;
+  output.cycle.averageHoldMilliamps = 0;
+  output.cycle.averageRippleMilliamps = 0;
+  output.cycle.falls = 0;
+  output.cycle.minimumMilliamps = 0;
+  output.cycle.maximumMilliamps = 0;
+  output.cycle.averageDropMilliamps = 0;
+  output.cycle.seconds = 0;
+  output.cycleRevision = 0;
+  output.cycleAttempts = 0;
+  output.nextCycleAt = 0;
+  output.totalsKnown = false;
+  output.totals.holds = 0;
+  output.totals.seconds = 0;
+  output.totals.falls = 0;
+  output.totals.averageDropMilliamps = 0;
+  output.totals.averageHoldMilliamps = 0;
+  output.totalsRevision = 0;
+  output.totalsAttempts = 0;
+  output.nextTotalsAt = 0;
 }

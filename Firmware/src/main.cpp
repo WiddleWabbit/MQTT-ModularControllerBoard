@@ -40,10 +40,21 @@ const uint32_t kSensorReadingDelayMs = 1000UL;
 const uint32_t kSolenoidPollIntervalMs = 60UL * 1000UL;
 
 // Accepted solenoid commands must arrive within this window.
-// After 15 minutes with none, every solenoid output is turned off.
-// Each accepted command is sent again, both on and off, even when
-// the output already matches.
+// After 15 minutes with none, every output that is on is turned off.
+// A faulted or disconnected output is left alone. A reset does not
+// refresh this window. Each accepted on/off command is sent again,
+// even when the output already matches.
 const uint32_t kSolenoidCommandTimeoutMs = 15UL * 60UL * 1000UL;
+
+// Cycle and totals while an output is on. The set taken when a hold
+// ends waits this long too. GET_FAULT is not on this period: it
+// follows a fault state, and one more list is read after a reset.
+const uint32_t kSolenoidInfoIntervalMs = 15UL * 1000UL;
+
+// Cycle and totals while an output stays off. The first set after a
+// hold waits kSolenoidInfoIntervalMs instead of this gap. A fault
+// takes one set and then these reads stop.
+const uint32_t kSolenoidIdleInfoIntervalMs = 15UL * 60UL * 1000UL;
 
 // State of the pump is read on this period. While an accepted on
 // command is still inside the absence window, SET_PUMP on is sent
@@ -165,7 +176,9 @@ SensorModule sensorModule(moduleBus, network, systemClock,
                           kSensorPollIntervalMs, kSensorReadingDelayMs);
 SolenoidModule solenoidModule(moduleBus, network, systemClock,
                               kSolenoidPollIntervalMs,
-                              kSolenoidCommandTimeoutMs);
+                              kSolenoidCommandTimeoutMs,
+                              kSolenoidInfoIntervalMs,
+                              kSolenoidIdleInfoIntervalMs);
 PumpModule pumpModule(moduleBus, network, systemClock, kPumpPollIntervalMs,
                       kPumpCommandTimeoutMs, kPumpInfoIntervalMs,
                       kPumpIdleInfoIntervalMs);

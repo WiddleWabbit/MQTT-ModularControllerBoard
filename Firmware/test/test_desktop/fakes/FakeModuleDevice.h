@@ -39,8 +39,24 @@ public:
   bool sensorFaultReasonSet[module_protocol::kMaxSensorsPerModule] = {};
   uint8_t sensorFaultReason[module_protocol::kMaxSensorsPerModule] = {};
   bool shortSolenoidPayload = false;
+  bool shortSolenoidReport = false;
   uint8_t solenoidCount = 0;
   uint8_t solenoidState[module_protocol::kMaxSolenoidsPerModule] = {};
+  bool solenoidFaultReasonSet[module_protocol::kMaxSolenoidsPerModule] = {};
+  uint8_t solenoidFaultReason[module_protocol::kMaxSolenoidsPerModule] = {};
+  uint8_t solenoidCyclePhase = module_protocol::kSolenoidCycleLive;
+  uint16_t solenoidCycleAverageHoldMilliamps = 120;
+  uint16_t solenoidCycleAverageRippleMilliamps = 4;
+  uint16_t solenoidCycleFalls = 1;
+  uint16_t solenoidCycleMinimumMilliamps = 80;
+  uint16_t solenoidCycleMaximumMilliamps = 160;
+  uint16_t solenoidCycleAverageDropMilliamps = 40;
+  uint16_t solenoidCycleSeconds = 12;
+  uint32_t solenoidTotalsHolds = 3;
+  uint32_t solenoidTotalsSeconds = 120;
+  uint16_t solenoidTotalsFalls = 2;
+  uint16_t solenoidTotalsAverageDropMilliamps = 40;
+  uint16_t solenoidTotalsAverageHoldMilliamps = 110;
   bool shortPumpPayload = false;
   uint8_t pumpState = module_protocol::kPumpStateOff;
   bool pumpResetLeavesFault = false;
@@ -348,9 +364,22 @@ public:
     }
     if (cmd == module_protocol::kCmdGetSolenoidCount ||
         cmd == module_protocol::kCmdGetSolenoidState ||
-        cmd == module_protocol::kCmdSetSolenoid)
+        cmd == module_protocol::kCmdSetSolenoid ||
+        cmd == module_protocol::kCmdResetSolenoid ||
+        cmd == module_protocol::kCmdGetSolenoidCycle ||
+        cmd == module_protocol::kCmdGetSolenoidTotals ||
+        (cmd == module_protocol::kCmdGetFault &&
+         typeId == module_protocol::kTypeSolenoidModule))
     {
-      if (shortSolenoidPayload)
+      const bool report = cmd == module_protocol::kCmdGetSolenoidCycle ||
+                          cmd == module_protocol::kCmdGetSolenoidTotals ||
+                          cmd == module_protocol::kCmdGetFault;
+      if (!report && shortSolenoidPayload)
+      {
+        _writeStatus(rx, module_protocol::kStatusOk, nullptr, 0);
+        return I2cTxnStatus::Ok;
+      }
+      if (report && shortSolenoidReport)
       {
         _writeStatus(rx, module_protocol::kStatusOk, nullptr, 0);
         return I2cTxnStatus::Ok;
@@ -358,6 +387,16 @@ public:
       if (cmd == module_protocol::kCmdGetSolenoidCount)
       {
         _writeStatus(rx, module_protocol::kStatusOk, &solenoidCount, 1);
+        return I2cTxnStatus::Ok;
+      }
+      if (cmd == module_protocol::kCmdGetFault)
+      {
+        if (tx[0] != 2)
+        {
+          _writeStatus(rx, module_protocol::kStatusBadLength, nullptr, 0);
+          return I2cTxnStatus::Ok;
+        }
+        _replySolenoidFault(rx);
         return I2cTxnStatus::Ok;
       }
       if (tx[0] < 3)
@@ -372,10 +411,27 @@ public:
         _writeStatus(rx, module_protocol::kStatusBadLength, nullptr, 0);
         return I2cTxnStatus::Ok;
       }
-      if (cmd == module_protocol::kCmdGetSolenoidState)
+      if (cmd == module_protocol::kCmdGetSolenoidState ||
+          cmd == module_protocol::kCmdResetSolenoid)
       {
+        if (cmd == module_protocol::kCmdResetSolenoid)
+        {
+          solenoidState[index] = module_protocol::kSolenoidStateOff;
+          solenoidFaultReason[index] = module_protocol::kFaultNone;
+          solenoidFaultReasonSet[index] = true;
+        }
         const uint8_t body[2] = {index, solenoidState[index]};
         _writeStatus(rx, module_protocol::kStatusOk, body, 2);
+        return I2cTxnStatus::Ok;
+      }
+      if (cmd == module_protocol::kCmdGetSolenoidCycle)
+      {
+        _replySolenoidCycle(rx, index);
+        return I2cTxnStatus::Ok;
+      }
+      if (cmd == module_protocol::kCmdGetSolenoidTotals)
+      {
+        _replySolenoidTotals(rx, index);
         return I2cTxnStatus::Ok;
       }
       if (tx[0] < 4)
@@ -390,7 +446,8 @@ public:
         _writeStatus(rx, module_protocol::kStatusBadLength, nullptr, 0);
         return I2cTxnStatus::Ok;
       }
-      if (solenoidState[index] != module_protocol::kSolenoidStateDisconnected)
+      if (solenoidState[index] != module_protocol::kSolenoidStateDisconnected &&
+          solenoidState[index] != module_protocol::kSolenoidStateFault)
       {
         solenoidState[index] = desired;
       }
@@ -547,6 +604,88 @@ private:
     }
     return static_cast<uint32_t>(clock.millis() - _modLowSince) >=
            modAckDelayMs;
+  }
+
+  /**
+   * Replies to GET_FAULT with one record per output. A faulted
+   * output is dropout unless a test stored another reason. A list
+   * that does not fit is Unsupported.
+   *
+   * @param rx Destination frame.
+   * @return Nothing.
+   */
+  void _replySolenoidFault(uint8_t* rx)
+  {
+    if (solenoidCount > module_protocol::kMaxPayload /
+                           module_protocol::kFaultRecordLen)
+    {
+      _writeStatus(rx, module_protocol::kStatusUnsupported, nullptr, 0);
+      return;
+    }
+    uint8_t body[module_protocol::kMaxPayload] = {};
+    for (uint8_t index = 0; index < solenoidCount; ++index)
+    {
+      const uint8_t offset = static_cast<uint8_t>(
+          index * module_protocol::kFaultRecordLen);
+      uint8_t reason = module_protocol::kFaultNone;
+      if (solenoidFaultReasonSet[index])
+      {
+        reason = solenoidFaultReason[index];
+      }
+      else if (solenoidState[index] == module_protocol::kSolenoidStateFault)
+      {
+        reason = module_protocol::kSolenoidFaultDropout;
+      }
+      body[offset] = reason;
+      body[static_cast<uint8_t>(offset + 1U)] = index;
+    }
+    const uint8_t length = static_cast<uint8_t>(
+        solenoidCount * module_protocol::kFaultRecordLen);
+    _writeStatus(rx, module_protocol::kStatusOk, body, length);
+  }
+
+  /**
+   * Replies to GET_SOLENOID_CYCLE with the scripted 16-byte sample.
+   *
+   * @param rx Destination frame.
+   * @param index Zero-based output.
+   * @return Nothing.
+   */
+  void _replySolenoidCycle(uint8_t* rx, uint8_t index)
+  {
+    uint8_t body[module_protocol::kSolenoidCyclePayloadLen] = {};
+    body[0] = index;
+    body[1] = solenoidCyclePhase;
+    _putU16(body + 2, solenoidCycleAverageHoldMilliamps);
+    _putU16(body + 4, solenoidCycleAverageRippleMilliamps);
+    _putU16(body + 6, solenoidCycleFalls);
+    _putU16(body + 8, solenoidCycleMinimumMilliamps);
+    _putU16(body + 10, solenoidCycleMaximumMilliamps);
+    _putU16(body + 12, solenoidCycleAverageDropMilliamps);
+    _putU16(body + 14, solenoidCycleSeconds);
+    _writeStatus(rx, module_protocol::kStatusOk, body,
+                 module_protocol::kSolenoidCyclePayloadLen);
+  }
+
+  /**
+   * Replies to GET_SOLENOID_TOTALS with the scripted 16-byte sample.
+   *
+   * @param rx Destination frame.
+   * @param index Zero-based output.
+   * @return Nothing.
+   */
+  void _replySolenoidTotals(uint8_t* rx, uint8_t index)
+  {
+    uint8_t body[module_protocol::kSolenoidTotalsPayloadLen] = {};
+    body[0] = index;
+    body[1] = 0;
+    _putU32(body + 2, solenoidTotalsHolds);
+    _putU32(body + 6, solenoidTotalsSeconds);
+    _putU16(body + 10, solenoidTotalsFalls);
+    _putU16(body + 12, solenoidTotalsAverageDropMilliamps);
+    _putU16(body + 14, solenoidTotalsAverageHoldMilliamps);
+    _writeStatus(rx, module_protocol::kStatusOk, body,
+                 module_protocol::kSolenoidTotalsPayloadLen);
   }
 
   /**

@@ -1021,6 +1021,8 @@ void testSolenoidModuleCommandPublishesAndTimesOut()
                     lastCommand(board.slots.i2c));
   TEST_ASSERT_TRUE(published(board.mqtt, "watering/slot/1/solenoid/1",
                              "off", false));
+  board.solenoid.update();
+  board.solenoid.update();
 
   const size_t learned = board.slots.i2c.protocolOpCount();
   board.mqtt.deliver("watering/solenoids", "1 maybe");
@@ -1075,6 +1077,8 @@ void testSolenoidModuleSkipsDisconnectedAndPublishesInventory()
                              "disconnected", false));
   TEST_ASSERT_TRUE(published(board.mqtt, "watering/slot/1/solenoids",
                              "2 1", false));
+  board.solenoid.update();
+  board.solenoid.update();
 
   const size_t learned = board.slots.i2c.protocolOpCount();
   board.mqtt.deliver("watering/solenoids/connected", "1");

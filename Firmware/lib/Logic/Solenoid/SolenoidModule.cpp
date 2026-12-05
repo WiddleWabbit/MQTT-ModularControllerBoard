@@ -7,8 +7,11 @@
 
 SolenoidModule::SolenoidModule(ModuleBus& bus, Network& network, IClock& clock,
                                uint32_t pollIntervalMs,
-                               uint32_t commandTimeoutMs)
-  : _poller(bus.host(), clock, pollIntervalMs, commandTimeoutMs),
+                               uint32_t commandTimeoutMs,
+                               uint32_t infoIntervalMs,
+                               uint32_t idleInfoIntervalMs)
+  : _poller(bus.host(), clock, pollIntervalMs, commandTimeoutMs,
+            infoIntervalMs, idleInfoIntervalMs),
     _bridge(_poller, network.mqtt(), network.topics())
 {
   network.addMessageHandler(&SolenoidMqttBridge::onMqttMessage, &_bridge);

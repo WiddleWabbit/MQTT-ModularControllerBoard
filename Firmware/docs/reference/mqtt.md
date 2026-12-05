@@ -24,7 +24,9 @@ Publish a command with retain off. A retained command is delivered again each ti
 | One sensor reading                         | `{id}/sensor/read`         | `1 2`                         | `{id}/slot/1/sensor/2`                         |
 | Which sensor inputs are on                 | `{id}/sensor/connected`    | `1`                           | `{id}/slot/1/sensors`                          |
 | Desired state of every solenoid output     | `{id}/solenoids`           | `1 on on off off`             | `{id}/slot/1/solenoid/1` and the other outputs |
+| Clear one solenoid fault                   | `{id}/solenoids`           | `1 2 reset`                   | `{id}/slot/1/solenoid/2`                       |
 | Which solenoid outputs are connected       | `{id}/solenoids/connected` | `1`                           | `{id}/slot/1/solenoids`                        |
+| Solenoid fault list, cycle, or totals      | —                          | the controller publishes this | `{id}/slot/1/solenoids/fault`, and `{id}/slot/1/solenoid/1/cycle` and `/totals` |
 | Pump on, off, or reset                     | `{id}/pump`                | `1 on`                        | `{id}/slot/1/pump`                             |
 | Pump live sample, cycle, totals, or fault  | —                          | the controller publishes this | `{id}/slot/1/pump/now` and cycle, totals, fault |
 | Whether a slot has a board, and which type | —                          | the controller publishes this | `{id}/slot/1` through `{id}/slot/4`            |
@@ -51,7 +53,7 @@ All six are QoS 1. They are not stored in NVS. `set mqtt.prefix` rebuilds the li
 
 | Topic | Payload | Handler |
 | --- | --- | --- |
-| `{id}/solenoids` | `N on off ...` | Solenoid bridge |
+| `{id}/solenoids` | `N on off ...` or `N M reset` | Solenoid bridge |
 | `{id}/solenoids/connected` | `N` | Solenoid bridge, same handler |
 | `{id}/pump` | `N on`, `N off`, or `N reset` | Pump bridge |
 | `{id}/sensor/read` | `N M` | Sensor bridge |
@@ -133,13 +135,21 @@ Names the desired on or off state of every output on one slot. One lowercase wor
 mosquitto_pub -h <broker> -t watering/solenoids -q 1 -m "1 on on off off"
 ```
 
-`1 on on off off` asks slot 1 for on, on, off, off. `SET_SOLENOID` is sent for every `on` and every `off` each time this command is accepted, including when that output already matches. An output that stays on is sent `SET` on again at `kSolenoidPollIntervalMs` while the absence window is open. Each stored state is then published on `{id}/slot/N/solenoid/M` with retain off, as `on`, `off`, or `disconnected`.
+`1 on on off off` asks slot 1 for on, on, off, off. `SET_SOLENOID` is sent for every `on` and every `off` each time this command is accepted, including when that output already matches. An output that stays on is sent `SET` on again at `kSolenoidPollIntervalMs` while the absence window is open. Each stored state is then published on `{id}/slot/N/solenoid/M` with retain off, as `on`, `off`, `disconnected`, or `fault`.
 
-The number of words must equal the count the module reported, or the states are not applied. A parsed command still restarts the absence window, including one whose length does not match. `ON`, a missing slot, and a slot outside 1..4 are ignored and do not restart the window.
+```text
+mosquitto_pub -h <broker> -t watering/solenoids -q 1 -m "1 2 reset"
+```
 
-`disconnected` is a result. It is not a word this command accepts.
+`1 2 reset` clears solenoid 2 on slot 1. The reply is published on `{id}/slot/N/solenoid/M` as `off` when the clear answers off. `reset` does not restart the absence window. An extra token is ignored.
 
-If no accepted command arrives for `kSolenoidCommandTimeoutMs` (15 minutes), every output is turned off.
+The number of on/off words must equal the count the module reported, or the states are not applied. A parsed on/off command still restarts the absence window, including one whose length does not match. `ON`, a missing slot, and a slot outside 1..4 are ignored and do not restart the window.
+
+`disconnected` and `fault` are results. They are not words this command accepts.
+
+If no accepted on/off command arrives for `kSolenoidCommandTimeoutMs` (15 minutes), every output that is on is turned off. A faulted output stays faulted until `reset`.
+
+Cycle and totals have no request topic. While an output is on they repeat every `kSolenoidInfoIntervalMs` (15 seconds). When a hold ends, the next set waits that same 15 seconds, then repeats every `kSolenoidIdleInfoIntervalMs` (15 minutes) while it stays off. A fault is one set, then those reads stop. The fault list is `{id}/slot/N/solenoids/fault`. `GET_FAULT` follows a fault, and one more list is read after a reset. It is not on the 15-second period.
 
 Behaviour: [solenoid reference](solenoid-module.md).
 
@@ -151,7 +161,7 @@ Asks for the connected-output list of one slot. The payload is the slot number a
 mosquitto_pub -h <broker> -t watering/solenoids/connected -q 1 -m "1"
 ```
 
-The result is published on `{id}/slot/N/solenoids` with retain off, in the same shape as the sensor list. An index is listed when that output is `on` or `off`. A `disconnected` output is omitted. `4 1 2 4` is four outputs, with 1, 2, and 4 connected. An unchanged list is sent again when this command asks.
+The result is published on `{id}/slot/N/solenoids` with retain off, in the same shape as the sensor list. An index is listed when that output is `on` or `off`. A `disconnected` or `fault` output is omitted. `4 1 2 4` is four outputs, with 1, 2, and 4 connected. An unchanged list is sent again when this command asks.
 
 Behaviour: [solenoid reference](solenoid-module.md).
 
@@ -188,7 +198,7 @@ Behaviour: [pump reference](pump-module.md).
 
 The controller publishes these. Subscribe to read them. QoS is 0.
 
-Every publication has retain off. `ModuleSlotPublisher` sends a slot line when its text changes, not on a timer. `ControllerInfoPublisher` sends `board 1 firmware 8` once the broker accepts it. A rejected publish is retried. A reconnect does not send that identity again. Sensor readings, the connected-input list, the sensor fault list, solenoid states, the connected-output list, pump state, and the pump now, cycle, totals, and fault topics are also retain off.
+Every publication has retain off. `ModuleSlotPublisher` sends a slot line when its text changes, not on a timer. `ControllerInfoPublisher` sends `board 1 firmware 8` once the broker accepts it. A rejected publish is retried. A reconnect does not send that identity again. Sensor readings, the connected-input list, the sensor fault list, solenoid states, the connected-output list, the solenoid fault list, solenoid cycle and totals, pump state, and the pump now, cycle, totals, and fault topics are also retain off.
 
 A publish with retain off does not replace a message the broker already stored. This firmware does not publish an empty payload, and it does not delete those copies. Messages already on the broker, including ones under a previous device id, stay until they are removed there. A subscriber who is already connected receives each new sample. When a board is unplugged, the slot line becomes `Empty` and the sensor, solenoid, and pump topics are left as they were. A subscriber who connects later receives a topic when the controller publishes it again.
 
@@ -199,8 +209,11 @@ A publish with retain off does not replace a message the broker already stored. 
 | `{id}/slot/N/sensor/M` | no | `off`, `fault`, `disconnected`, or `connected <int32>` | Sensor bridge |
 | `{id}/slot/N/sensors` | no | `<count> <connected indexes...>` | Sensor bridge |
 | `{id}/slot/N/sensors/fault` | no | `<count> <reason...>` | Sensor bridge |
-| `{id}/slot/N/solenoid/M` | no | `on`, `off`, or `disconnected` | Solenoid bridge |
+| `{id}/slot/N/solenoid/M` | no | `on`, `off`, `disconnected`, or `fault` | Solenoid bridge |
 | `{id}/slot/N/solenoids` | no | `<count> <connected indexes...>` | Solenoid bridge |
+| `{id}/slot/N/solenoids/fault` | no | `<count> <reason...>` | Solenoid bridge |
+| `{id}/slot/N/solenoid/M/cycle` | no | phase, then seven numbers | Solenoid bridge |
+| `{id}/slot/N/solenoid/M/totals` | no | five numbers | Solenoid bridge |
 | `{id}/slot/N/pump` | no | `on`, `off`, or `fault` | Pump bridge |
 | `{id}/slot/N/pump/now` | no | phase, three flags, mV, mA, run seconds | Pump bridge |
 | `{id}/slot/N/pump/cycle` | no | eight numbers | Pump bridge |
@@ -230,7 +243,7 @@ Fault Busy
 
 `{id}/controller` is the controller itself, not a slot. `src/main.cpp` sets `kBoardRevision` to 1 and `kFirmwareRevision` to 8, so the payload is `board 1 firmware 8`. There is no subscription for it. `kSubscriptionCount` stays 6. A programming session skips `moduleBus.update()`, so this line waits with the slot lines.
 
-A reading, a solenoid state, a pump state, or a pump info sample is published again each time a new sample is stored, including when the text is the same. The next pass, with no new sample, publishes nothing for that point. When a pump board leaves, `{id}/slot/N` becomes `Empty`. The now, cycle, totals, and fault topics are not published again until a new sample is stored.
+A reading, a solenoid state, a solenoid cycle or totals sample, a pump state, or a pump info sample is published again each time a new sample is stored, including when the text is the same. The next pass, with no new sample, publishes nothing for that point. When a pump board leaves, `{id}/slot/N` becomes `Empty`. The now, cycle, totals, and fault topics are not published again until a new sample is stored. A solenoid board leaves the same way: its state, fault list, cycle, and totals stay as last published.
 
 The firmware does not publish `unavailable`. When a board leaves, `{id}/slot/N` becomes `Empty`. Sensor, solenoid, and pump topics for that slot stay as last published. A failed immediate sensor read publishes nothing. A count that drops an index also publishes nothing for the index that left.
 
@@ -257,14 +270,15 @@ An ignored command publishes no result. It does not change the slot line, and it
 | Empty, a slot of 0, a slot above 4, or a trailing extra word | Ignored |
 | `{id}/sensor/read` with one number, or a sensor above 16 | Ignored |
 | `{id}/sensor` with `ON`, a missing word, or an extra token | Ignored |
-| `{id}/solenoids` with `ON`, `disconnected`, or no on/off word | Ignored |
-| `{id}/solenoids` with 1..16 words, and that count is not the module count | Recorded, absence window restarted, states not applied |
+| `{id}/solenoids` with `ON`, `disconnected`, `fault`, or no on/off word | Ignored |
+| `{id}/solenoids` with `N M reset` and an extra token, or a solenoid number outside 1..16 | Ignored. The absence window is not restarted |
+| `{id}/solenoids` with 1..16 on/off words, and that count is not the module count | Recorded, absence window restarted, states not applied |
 | `{id}/solenoids` with more than 16 on/off words | Ignored |
 | `{id}/pump` with `fault`, or any word other than `on`, `off`, or `reset` | Ignored |
 | Fifth sensor read while four are still waiting | Dropped |
 | Publish while MQTT is disconnected | Rejected. The publisher retries on a later pass |
 | Immediate sensor read that fails, or a sensor number outside the reported count | Nothing on the sensor topic |
-| Slot unplugged after a sensor, solenoid, or pump state was published | Nothing on those topics. `{id}/slot/N` becomes `Empty`, retain off. Pump now, cycle, totals, and fault stay as last published |
+| Slot unplugged after a sensor, solenoid, or pump state was published | Nothing on those topics. `{id}/slot/N` becomes `Empty`, retain off. Solenoid cycle, totals, and fault, and pump now, cycle, totals, and fault, stay as last published |
 
 While an ISP session is active, `Network` still delivers commands, and the handlers still record them. Slot status and sensor, solenoid, and pump results are published when those modules run again after the session. [Programming reference](programming.md).
 
@@ -287,10 +301,10 @@ A new command topic means raising `kSubscriptionCount`. One handler may serve mo
 - `test/test_desktop/test_slot_publish.cpp` — slot text with retain off, retries, a new prefix.
 - `test/test_desktop/test_sensor.cpp`, `test_solenoid.cpp`, and `test_pump.cpp` — result payloads with retain off, and no `unavailable` after unplug.
 - `test/test_desktop/test_sensor.cpp` — on, off, reset, the state confirm, read, connected list, and malformed payloads.
-- `test/test_desktop/test_solenoid.cpp` — desired state, inventory, the absence window.
+- `test/test_desktop/test_solenoid.cpp` — desired state, reset, inventory, fault, cycle, totals, and the absence window.
 - `test/test_desktop/test_pump.cpp` — on, off, reset, the absence window.
 - `test/test_desktop/test_deep_modules.cpp` — the six subscribes through `Network`, and each module `update()`.
 
 ## Source
 
-`lib/Logic/Network/MqttTopicLayout.cpp` builds the topic strings. `lib/Logic/Network/MqttService.cpp` subscribes and publishes. `lib/Drivers/PubSubClientAdapter.cpp` forwards publish with the retain flag and no QoS. The payload formatters are `_formatState` and `_formatInventory` in `SensorMqttBridge.cpp`, `_formatState` and `_formatInventory` in `SolenoidMqttBridge.cpp`, `_formatState` in `PumpMqttBridge.cpp`, and `writeSlotStatusBody` in `SlotStatusText.cpp`.
+`lib/Logic/Network/MqttTopicLayout.cpp` builds the topic strings. `lib/Logic/Network/MqttService.cpp` subscribes and publishes. `lib/Drivers/PubSubClientAdapter.cpp` forwards publish with the retain flag and no QoS. The payload formatters are `_formatState` and `_formatInventory` in `SensorMqttBridge.cpp`, `_formatState`, `_formatInventory`, `_formatFaultList`, `_formatCycle`, and `_formatTotals` in `SolenoidMqttBridge.cpp`, `_formatState` in `PumpMqttBridge.cpp`, and `writeSlotStatusBody` in `SlotStatusText.cpp`.

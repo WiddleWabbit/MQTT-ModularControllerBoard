@@ -104,14 +104,22 @@ struct SolenoidHarness
    * Creates an online-ready solenoid harness with MQTT connected.
    *
    * @param pollIntervalMs State-poll period.
-   * @param commandTimeoutMs Silence before every output is turned off.
+   * @param commandTimeoutMs Silence before every output that is on
+   *        is turned off.
+   * @param infoIntervalMs Cycle and totals period while an output
+   *        is on. Zero selects the poller default.
+   * @param idleInfoIntervalMs Cycle and totals period while an
+   *        output stays off. Zero selects the poller default.
    */
   explicit SolenoidHarness(uint32_t pollIntervalMs = 60000,
-                           uint32_t commandTimeoutMs = 15UL * 60UL * 1000UL)
+                           uint32_t commandTimeoutMs = 15UL * 60UL * 1000UL,
+                           uint32_t infoIntervalMs = 15000,
+                           uint32_t idleInfoIntervalMs = 15UL * 60UL * 1000UL)
     : modules(clock),
       device(clock, modules.mod1),
       mqtt(client, clock, solenoidMqttConfig()),
-      poller(modules.host, clock, pollIntervalMs, commandTimeoutMs),
+      poller(modules.host, clock, pollIntervalMs, commandTimeoutMs,
+             infoIntervalMs, idleInfoIntervalMs),
       topics("watering"),
       bridge(poller, mqtt, topics)
   {
@@ -182,6 +190,33 @@ void learnOutputs(SolenoidHarness& harness, uint8_t count)
   for (uint8_t index = 0; index < count; ++index)
   {
     harness.poller.update();
+  }
+}
+
+/**
+ * Services due cycle and totals reads. Stops when the bus is quiet
+ * or a different command runs. Call it only when a report is the
+ * next exchange.
+ *
+ * @param harness Solenoid harness.
+ * @return Nothing.
+ */
+void drainReports(SolenoidHarness& harness)
+{
+  for (int step = 0; step < 40; ++step)
+  {
+    const size_t before = harness.modules.bus.protocolOpCount();
+    harness.poller.update();
+    if (harness.modules.bus.protocolOpCount() == before)
+    {
+      return;
+    }
+    const uint8_t command = lastCommand(harness.modules);
+    if (command != module_protocol::kCmdGetSolenoidCycle &&
+        command != module_protocol::kCmdGetSolenoidTotals)
+    {
+      return;
+    }
   }
 }
 }
@@ -324,14 +359,21 @@ void testSolenoidTimingDefaultsAreFifteenMinutesAndOneMinute()
   SolenoidPoller poller(fixture.host, clock);
   TEST_ASSERT_EQUAL(60000, poller.pollIntervalMs());
   TEST_ASSERT_EQUAL(15UL * 60UL * 1000UL, poller.commandTimeoutMs());
+  TEST_ASSERT_EQUAL(15000, poller.infoIntervalMs());
+  TEST_ASSERT_EQUAL(15UL * 60UL * 1000UL, poller.idleInfoIntervalMs());
   SolenoidPoller zeros(fixture.host, clock, 0, 0);
   TEST_ASSERT_EQUAL(60000, zeros.pollIntervalMs());
   TEST_ASSERT_EQUAL(15UL * 60UL * 1000UL, zeros.commandTimeoutMs());
+  TEST_ASSERT_EQUAL(15000, zeros.infoIntervalMs());
+  TEST_ASSERT_EQUAL(15UL * 60UL * 1000UL, zeros.idleInfoIntervalMs());
+  SolenoidPoller explicitZeros(fixture.host, clock, 0, 0, 0, 0);
+  TEST_ASSERT_EQUAL(15000, explicitZeros.infoIntervalMs());
+  TEST_ASSERT_EQUAL(15UL * 60UL * 1000UL, explicitZeros.idleInfoIntervalMs());
 }
 
 void testPollerQueriesCountThenEachSolenoidAtInterval()
 {
-  SolenoidHarness harness;
+  SolenoidHarness harness(60000, 15UL * 60UL * 1000UL, 120000, 120000);
   harness.device.solenoidCount = 2;
   harness.device.solenoidState[0] = module_protocol::kSolenoidStateOn;
   harness.device.solenoidState[1] = module_protocol::kSolenoidStateDisconnected;
@@ -354,6 +396,15 @@ void testPollerQueriesCountThenEachSolenoidAtInterval()
   TEST_ASSERT_EQUAL(1, lastTx(harness.modules, 2));
   TEST_ASSERT_TRUE(harness.poller.solenoidState(0, 1, &state));
   TEST_ASSERT_EQUAL(SolenoidOutputState::Disconnected, state);
+
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidCycle,
+                    lastCommand(harness.modules));
+  TEST_ASSERT_EQUAL(0, lastTx(harness.modules, 2));
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidTotals,
+                    lastCommand(harness.modules));
+  TEST_ASSERT_EQUAL(0, lastTx(harness.modules, 2));
 
   const size_t afterCycle = harness.modules.bus.protocolOpCount();
   harness.clock.advance(59999);
@@ -403,7 +454,7 @@ void testPollerIdleWhenSolenoidCountIsZero()
   TEST_ASSERT_EQUAL(afterCount, harness.modules.bus.protocolOpCount());
 }
 
-void testPollerRetriesBusySolenoidStateThenMovesOn()
+void testPollerRetriesBusySolenoidStateWithoutGivingUp()
 {
   SolenoidHarness harness;
   harness.device.solenoidCount = 1;
@@ -411,6 +462,29 @@ void testPollerRetriesBusySolenoidStateThenMovesOn()
   plugAndPump(harness.modules, 0, harness.device);
   harness.poller.update();
   harness.device.forceBusy = true;
+  for (int attempt = 0; attempt < 4; ++attempt)
+  {
+    harness.poller.update();
+    TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidState,
+                      lastCommand(harness.modules));
+  }
+  harness.device.forceBusy = false;
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidState,
+                    lastCommand(harness.modules));
+  SolenoidOutputState state = SolenoidOutputState::On;
+  TEST_ASSERT_TRUE(harness.poller.solenoidState(0, 0, &state));
+  TEST_ASSERT_EQUAL(SolenoidOutputState::Off, state);
+}
+
+void testPollerGivesUpOnFailedSolenoidState()
+{
+  SolenoidHarness harness;
+  harness.device.solenoidCount = 1;
+  harness.device.solenoidState[0] = module_protocol::kSolenoidStateOff;
+  plugAndPump(harness.modules, 0, harness.device);
+  harness.poller.update();
+  harness.device.shortSolenoidPayload = true;
   for (int attempt = 0; attempt < 3; ++attempt)
   {
     harness.poller.update();
@@ -454,7 +528,9 @@ void testSolenoidCommandSetsEveryOnAndOff()
 
   const size_t afterSets = harness.modules.bus.protocolOpCount();
   harness.poller.update();
-  TEST_ASSERT_EQUAL(afterSets, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(afterSets + 1, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidCycle,
+                    lastCommand(harness.modules));
   TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOn, harness.device.solenoidState[0]);
   TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOn, harness.device.solenoidState[1]);
   TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOff, harness.device.solenoidState[2]);
@@ -500,7 +576,9 @@ void testSolenoidCommandSkipsDisconnectedAndTurnsOffEnergized()
 
   const size_t afterSets = harness.modules.bus.protocolOpCount();
   harness.poller.update();
-  TEST_ASSERT_EQUAL(afterSets, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(afterSets + 1, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidCycle,
+                    lastCommand(harness.modules));
   TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateDisconnected,
                     harness.device.solenoidState[3]);
 }
@@ -538,7 +616,9 @@ void testSolenoidCommandBeforeCountReadsStateThenSets()
   TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOff, lastTx(harness.modules, 3));
   const size_t afterSets = harness.modules.bus.protocolOpCount();
   harness.poller.update();
-  TEST_ASSERT_EQUAL(afterSets, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(afterSets + 1, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidCycle,
+                    lastCommand(harness.modules));
   TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOn,
                     harness.device.solenoidState[0]);
   TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOff,
@@ -551,6 +631,7 @@ void testSolenoidCommandRejectsMalformedPayload()
   harness.device.solenoidCount = 2;
   plugAndPump(harness.modules, 0, harness.device);
   learnOutputs(harness, 2);
+  drainReports(harness);
   const size_t learned = harness.modules.bus.protocolOpCount();
   harness.client.deliver(kSolenoidCommandTopic, "1");
   harness.client.deliver(kSolenoidCommandTopic, "on on");
@@ -601,6 +682,7 @@ void testSolenoidCommandTimeoutTurnsOutputsOff()
   harness.device.solenoidState[0] = module_protocol::kSolenoidStateOn;
   plugAndPump(harness.modules, 0, harness.device);
   learnOutputs(harness, 1);
+  drainReports(harness);
   const size_t learned = harness.modules.bus.protocolOpCount();
 
   harness.clock.advance(4999);
@@ -626,6 +708,7 @@ void testSolenoidCommandRefreshesAbsenceTimeout()
   harness.device.solenoidState[0] = module_protocol::kSolenoidStateOn;
   plugAndPump(harness.modules, 0, harness.device);
   learnOutputs(harness, 1);
+  drainReports(harness);
 
   harness.client.deliver(kSolenoidCommandTopic, "1 on");
   harness.poller.update();
@@ -672,6 +755,8 @@ void testPeriodicSolenoidPublishEachStateAndClearOnUnplug()
   harness.bridge.update();
   TEST_ASSERT_EQUAL(once,
                     countTopic(harness.client, "watering/slot/1/solenoid/1"));
+  harness.poller.update();
+  harness.poller.update();
 
   harness.client.publishedMessages.clear();
   harness.clock.advance(60000);
@@ -702,6 +787,7 @@ void testConnectedQueryPublishesIndexesWithoutRefreshingSilence()
   harness.device.solenoidState[3] = module_protocol::kSolenoidStateOn;
   plugAndPump(harness.modules, 0, harness.device);
   learnOutputs(harness, 4);
+  drainReports(harness);
   harness.bridge.update();
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoids",
                              "4 1 2 4", false));
@@ -747,6 +833,7 @@ void testConnectedQueryRejectsMalformedPayload()
   harness.device.solenoidState[0] = module_protocol::kSolenoidStateOff;
   plugAndPump(harness.modules, 0, harness.device);
   learnOutputs(harness, 1);
+  drainReports(harness);
   harness.bridge.update();
   harness.client.publishedMessages.clear();
   const size_t learned = harness.modules.bus.protocolOpCount();
@@ -785,11 +872,16 @@ void testSolenoidBridgeFollowsDeviceId()
   harness.device.solenoidState[0] = module_protocol::kSolenoidStateOff;
   plugAndPump(harness.modules, 0, harness.device);
   learnOutputs(harness, 1);
+  drainReports(harness);
   harness.bridge.update();
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoid/1",
                              "off", false));
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoids",
                              "1 1", false));
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoid/1/cycle",
+                             "live 120 4 1 80 160 40 12", false));
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoid/1/totals",
+                             "3 120 2 40 110", false));
   harness.client.publishedMessages.clear();
   harness.bridge.update();
   TEST_ASSERT_EQUAL(0, countTopic(harness.client,
@@ -807,6 +899,10 @@ void testSolenoidBridgeFollowsDeviceId()
                              "off", false));
   TEST_ASSERT_TRUE(published(harness.client, "shed/slot/1/solenoids",
                              "1 1", false));
+  TEST_ASSERT_TRUE(published(harness.client, "shed/slot/1/solenoid/1/cycle",
+                             "live 120 4 1 80 160 40 12", false));
+  TEST_ASSERT_TRUE(published(harness.client, "shed/slot/1/solenoid/1/totals",
+                             "3 120 2 40 110", false));
   TEST_ASSERT_FALSE(published(harness.client, "shed/slot/1/solenoid/1",
                               "", true));
 
@@ -847,14 +943,16 @@ void testSolenoidCommandRepeatsMatchingOnAndOff()
   }
   const size_t afterFirst = harness.modules.bus.protocolOpCount();
   harness.poller.update();
-  TEST_ASSERT_EQUAL(afterFirst, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(afterFirst + 1, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidCycle,
+                    lastCommand(harness.modules));
 
   harness.client.deliver(kSolenoidCommandTopic, "1 on off off off");
   harness.poller.update();
   TEST_ASSERT_EQUAL(module_protocol::kCmdSetSolenoid, lastCommand(harness.modules));
   TEST_ASSERT_EQUAL(0, lastTx(harness.modules, 2));
   TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOn, lastTx(harness.modules, 3));
-  TEST_ASSERT_EQUAL(afterFirst + 1, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(afterFirst + 2, harness.modules.bus.protocolOpCount());
 }
 
 void testSolenoidCommandSetsMatchingOnAfterUnknownRead()
@@ -877,7 +975,9 @@ void testSolenoidCommandSetsMatchingOnAfterUnknownRead()
   TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOn, lastTx(harness.modules, 3));
   const size_t afterSet = harness.modules.bus.protocolOpCount();
   harness.poller.update();
-  TEST_ASSERT_EQUAL(afterSet, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(afterSet + 1, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidCycle,
+                    lastCommand(harness.modules));
   TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOn, harness.device.solenoidState[0]);
 }
 
@@ -899,6 +999,7 @@ void testSolenoidOnRefreshFollowsInterval()
   TEST_ASSERT_EQUAL(module_protocol::kCmdSetSolenoid, lastCommand(harness.modules));
   TEST_ASSERT_EQUAL(1, lastTx(harness.modules, 2));
   TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOff, lastTx(harness.modules, 3));
+  drainReports(harness);
 
   const size_t afterCommand = harness.modules.bus.protocolOpCount();
   harness.clock.advance(999);
@@ -924,6 +1025,7 @@ void testSolenoidOnRefreshFollowsInterval()
   TEST_ASSERT_EQUAL(module_protocol::kCmdSetSolenoid, lastCommand(harness.modules));
   TEST_ASSERT_EQUAL(1, lastTx(harness.modules, 2));
   TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOn, lastTx(harness.modules, 3));
+  drainReports(harness);
   const size_t afterSecond = harness.modules.bus.protocolOpCount();
   harness.clock.advance(999);
   harness.poller.update();
@@ -949,24 +1051,17 @@ void testSolenoidOnRefreshRetriesAfterBusy()
   harness.client.deliver(kSolenoidCommandTopic, "1 on");
   harness.poller.update();
   TEST_ASSERT_EQUAL(module_protocol::kCmdSetSolenoid, lastCommand(harness.modules));
+  drainReports(harness);
 
   harness.device.forceBusy = true;
   harness.clock.advance(1000);
-  for (int attempt = 0; attempt < 3; ++attempt)
+  for (int attempt = 0; attempt < 4; ++attempt)
   {
     harness.poller.update();
     TEST_ASSERT_EQUAL(module_protocol::kCmdSetSolenoid,
                       lastCommand(harness.modules));
   }
-  const size_t afterGiveUp = harness.modules.bus.protocolOpCount();
-  harness.poller.update();
-  TEST_ASSERT_EQUAL(afterGiveUp, harness.modules.bus.protocolOpCount());
-  harness.clock.advance(999);
-  harness.poller.update();
-  TEST_ASSERT_EQUAL(afterGiveUp, harness.modules.bus.protocolOpCount());
-
   harness.device.forceBusy = false;
-  harness.clock.advance(1);
   harness.poller.update();
   TEST_ASSERT_EQUAL(module_protocol::kCmdSetSolenoid, lastCommand(harness.modules));
   TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOn, lastTx(harness.modules, 3));
@@ -1010,6 +1105,378 @@ void testSolenoidCommandReappliesMatchingStateAfterModuleReset()
   TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOff, lastTx(harness.modules, 3));
 }
 
+void testSolenoidFaultStateIsPublishedAndNotCommanded()
+{
+  SolenoidHarness harness(60000, 5000);
+  harness.device.solenoidCount = 4;
+  harness.device.solenoidState[0] = module_protocol::kSolenoidStateOff;
+  harness.device.solenoidState[1] = module_protocol::kSolenoidStateFault;
+  harness.device.solenoidState[2] = module_protocol::kSolenoidStateOff;
+  harness.device.solenoidState[3] = module_protocol::kSolenoidStateFault;
+  harness.device.solenoidFaultReasonSet[3] = true;
+  harness.device.solenoidFaultReason[3] = module_protocol::kSolenoidFaultShort;
+  plugAndPump(harness.modules, 0, harness.device);
+  learnOutputs(harness, 4);
+
+  bool ready = false;
+  for (int step = 0; step < 8; ++step)
+  {
+    bool statesKnown = true;
+    for (uint8_t index = 0; index < 4; ++index)
+    {
+      SolenoidOutputState state = SolenoidOutputState::Off;
+      if (!harness.poller.solenoidState(0, index, &state))
+      {
+        statesKnown = false;
+      }
+    }
+    if (statesKnown && harness.poller.faultReportKnown(0))
+    {
+      ready = true;
+      break;
+    }
+    harness.poller.update();
+  }
+  TEST_ASSERT_TRUE(ready);
+  const size_t afterFault = harness.modules.bus.protocolOpCount();
+  harness.poller.update();
+  TEST_ASSERT_TRUE(harness.modules.bus.protocolOpCount() > afterFault);
+  TEST_ASSERT_NOT_EQUAL(module_protocol::kCmdGetFault,
+                        lastCommand(harness.modules));
+
+  harness.bridge.update();
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoid/2",
+                             "fault", false));
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoid/4",
+                             "fault", false));
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoids/fault",
+                             "4 none dropout none short", false));
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoids",
+                             "4 1 3", false));
+  TEST_ASSERT_FALSE(published(harness.client, "watering/slot/1/solenoids/fault",
+                              "4 none dropout none short", true));
+
+  SolenoidHarness held(60000, 5000);
+  held.device.solenoidCount = 1;
+  held.device.solenoidState[0] = module_protocol::kSolenoidStateFault;
+  plugAndPump(held.modules, 0, held.device);
+  learnOutputs(held, 1);
+  held.client.deliver(kSolenoidCommandTopic, "1 on");
+  for (int step = 0; step < 4; ++step)
+  {
+    held.poller.update();
+    TEST_ASSERT_NOT_EQUAL(module_protocol::kCmdSetSolenoid,
+                          lastCommand(held.modules));
+  }
+  TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateFault,
+                    held.device.solenoidState[0]);
+
+  held.clock.advance(5000);
+  for (int step = 0; step < 4; ++step)
+  {
+    held.poller.update();
+    TEST_ASSERT_NOT_EQUAL(module_protocol::kCmdSetSolenoid,
+                          lastCommand(held.modules));
+  }
+  TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateFault,
+                    held.device.solenoidState[0]);
+}
+
+void testSolenoidFaultReasonZeroIsNotReread()
+{
+  SolenoidHarness harness;
+  harness.device.solenoidCount = 1;
+  harness.device.solenoidState[0] = module_protocol::kSolenoidStateFault;
+  harness.device.solenoidFaultReasonSet[0] = true;
+  harness.device.solenoidFaultReason[0] = module_protocol::kFaultNone;
+  plugAndPump(harness.modules, 0, harness.device);
+  learnOutputs(harness, 1);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetFault, lastCommand(harness.modules));
+  harness.bridge.update();
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoids/fault",
+                             "1 none", false));
+  const size_t afterList = harness.modules.bus.protocolOpCount();
+  harness.poller.update();
+  harness.poller.update();
+  TEST_ASSERT_NOT_EQUAL(module_protocol::kCmdGetFault,
+                        lastCommand(harness.modules));
+  TEST_ASSERT_TRUE(harness.modules.bus.protocolOpCount() > afterList);
+}
+
+void testSolenoidFaultFailuresWaitAndResetStillRuns()
+{
+  SolenoidHarness harness;
+  harness.device.solenoidCount = 1;
+  harness.device.solenoidState[0] = module_protocol::kSolenoidStateFault;
+  plugAndPump(harness.modules, 0, harness.device);
+  learnOutputs(harness, 1);
+  harness.device.shortSolenoidReport = true;
+  for (int attempt = 0; attempt < 3; ++attempt)
+  {
+    harness.poller.update();
+    TEST_ASSERT_EQUAL(module_protocol::kCmdGetFault,
+                      lastCommand(harness.modules));
+  }
+  harness.client.deliver(kSolenoidCommandTopic, "1 1 reset");
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdResetSolenoid,
+                    lastCommand(harness.modules));
+  TEST_ASSERT_EQUAL(0, lastTx(harness.modules, 2));
+  TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOff,
+                    harness.device.solenoidState[0]);
+}
+
+void testSolenoidResetClearsFaultAndRestoresDesiredOn()
+{
+  SolenoidHarness harness(60000, 5000);
+  harness.device.solenoidCount = 2;
+  harness.device.solenoidState[0] = module_protocol::kSolenoidStateOn;
+  harness.device.solenoidState[1] = module_protocol::kSolenoidStateOn;
+  plugAndPump(harness.modules, 0, harness.device);
+  learnOutputs(harness, 2);
+  harness.clock.advance(4000);
+
+  harness.client.deliver(kSolenoidCommandTopic, "1 2 reset extra");
+  harness.client.deliver(kSolenoidCommandTopic, "1 0 reset");
+  harness.poller.update();
+  TEST_ASSERT_NOT_EQUAL(module_protocol::kCmdResetSolenoid,
+                        lastCommand(harness.modules));
+
+  harness.client.deliver(kSolenoidCommandTopic, "1 1 reset");
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdResetSolenoid,
+                    lastCommand(harness.modules));
+  TEST_ASSERT_EQUAL(0, lastTx(harness.modules, 2));
+  harness.bridge.update();
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoid/1",
+                             "off", false));
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetFault, lastCommand(harness.modules));
+
+  harness.clock.advance(1000);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdSetSolenoid, lastCommand(harness.modules));
+  TEST_ASSERT_EQUAL(1, lastTx(harness.modules, 2));
+  TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOff, lastTx(harness.modules, 3));
+  TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOff,
+                    harness.device.solenoidState[1]);
+}
+
+void testSolenoidResetThenSetsDesiredOn()
+{
+  SolenoidHarness harness;
+  harness.device.solenoidCount = 1;
+  harness.device.solenoidState[0] = module_protocol::kSolenoidStateOn;
+  plugAndPump(harness.modules, 0, harness.device);
+  learnOutputs(harness, 1);
+  harness.client.deliver(kSolenoidCommandTopic, "1 on");
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdSetSolenoid, lastCommand(harness.modules));
+
+  harness.client.deliver(kSolenoidCommandTopic, "1 1 reset");
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdResetSolenoid,
+                    lastCommand(harness.modules));
+  TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOff,
+                    harness.device.solenoidState[0]);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetFault, lastCommand(harness.modules));
+  const size_t afterFault = harness.modules.bus.protocolOpCount();
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(afterFault + 1, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(module_protocol::kCmdSetSolenoid, lastCommand(harness.modules));
+  TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOn, lastTx(harness.modules, 3));
+  TEST_ASSERT_EQUAL(module_protocol::kSolenoidStateOn,
+                    harness.device.solenoidState[0]);
+}
+
+void testSolenoidReportsFollowOnOffAndFault()
+{
+  SolenoidHarness harness(60000, 15UL * 60UL * 1000UL, 1000, 5000);
+  harness.device.solenoidCount = 1;
+  harness.device.solenoidState[0] = module_protocol::kSolenoidStateOff;
+  plugAndPump(harness.modules, 0, harness.device);
+  learnOutputs(harness, 1);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidCycle,
+                    lastCommand(harness.modules));
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidTotals,
+                    lastCommand(harness.modules));
+  const size_t afterFirst = harness.modules.bus.protocolOpCount();
+  harness.clock.advance(4999);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(afterFirst, harness.modules.bus.protocolOpCount());
+  harness.clock.advance(1);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidCycle,
+                    lastCommand(harness.modules));
+
+  harness.device.solenoidState[0] = module_protocol::kSolenoidStateOn;
+  harness.client.deliver(kSolenoidCommandTopic, "1 on");
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdSetSolenoid, lastCommand(harness.modules));
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidCycle,
+                    lastCommand(harness.modules));
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidTotals,
+                    lastCommand(harness.modules));
+  const size_t whileOn = harness.modules.bus.protocolOpCount();
+  harness.clock.advance(999);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(whileOn, harness.modules.bus.protocolOpCount());
+  harness.clock.advance(1);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidCycle,
+                    lastCommand(harness.modules));
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidTotals,
+                    lastCommand(harness.modules));
+
+  harness.client.deliver(kSolenoidCommandTopic, "1 off");
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdSetSolenoid, lastCommand(harness.modules));
+  const size_t afterOff = harness.modules.bus.protocolOpCount();
+  harness.clock.advance(999);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(afterOff, harness.modules.bus.protocolOpCount());
+  harness.clock.advance(1);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidCycle,
+                    lastCommand(harness.modules));
+
+  harness.device.solenoidState[0] = module_protocol::kSolenoidStateFault;
+  harness.clock.advance(60000);
+  bool sawFault = false;
+  for (int step = 0; step < 4; ++step)
+  {
+    harness.poller.update();
+    if (lastCommand(harness.modules) == module_protocol::kCmdGetSolenoidState)
+    {
+      sawFault = true;
+      break;
+    }
+  }
+  TEST_ASSERT_TRUE(sawFault);
+  SolenoidOutputState state = SolenoidOutputState::Off;
+  TEST_ASSERT_TRUE(harness.poller.solenoidState(0, 0, &state));
+  TEST_ASSERT_EQUAL(SolenoidOutputState::Fault, state);
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetFault, lastCommand(harness.modules));
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidCycle,
+                    lastCommand(harness.modules));
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidTotals,
+                    lastCommand(harness.modules));
+  const size_t afterFaultSet = harness.modules.bus.protocolOpCount();
+  harness.clock.advance(120000);
+  harness.poller.update();
+  if (harness.modules.bus.protocolOpCount() != afterFaultSet)
+  {
+    TEST_ASSERT_NOT_EQUAL(module_protocol::kCmdGetSolenoidCycle,
+                          lastCommand(harness.modules));
+    TEST_ASSERT_NOT_EQUAL(module_protocol::kCmdGetSolenoidTotals,
+                          lastCommand(harness.modules));
+  }
+}
+
+void testSolenoidReportBusyDoesNotBurnFailures()
+{
+  SolenoidHarness harness(60000, 15UL * 60UL * 1000UL, 1000, 5000);
+  harness.device.solenoidCount = 1;
+  harness.device.solenoidState[0] = module_protocol::kSolenoidStateOn;
+  plugAndPump(harness.modules, 0, harness.device);
+  learnOutputs(harness, 1);
+  harness.device.forceBusy = true;
+  for (int attempt = 0; attempt < 4; ++attempt)
+  {
+    harness.poller.update();
+    TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidCycle,
+                      lastCommand(harness.modules));
+  }
+  harness.device.forceBusy = false;
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidCycle,
+                    lastCommand(harness.modules));
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidTotals,
+                    lastCommand(harness.modules));
+  harness.bridge.update();
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoid/1/cycle",
+                             "live 120 4 1 80 160 40 12", false));
+
+  harness.device.solenoidCyclePhase = 9;
+  harness.clock.advance(1000);
+  for (int attempt = 0; attempt < 3; ++attempt)
+  {
+    harness.poller.update();
+    TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidCycle,
+                      lastCommand(harness.modules));
+  }
+  harness.poller.update();
+  TEST_ASSERT_EQUAL(module_protocol::kCmdGetSolenoidTotals,
+                    lastCommand(harness.modules));
+}
+
+void testSolenoidUnplugPublishesNoReport()
+{
+  SolenoidHarness harness;
+  harness.device.solenoidCount = 1;
+  harness.device.solenoidState[0] = module_protocol::kSolenoidStateOn;
+  plugAndPump(harness.modules, 0, harness.device);
+  learnOutputs(harness, 1);
+  harness.poller.update();
+  harness.poller.update();
+  harness.bridge.update();
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoid/1",
+                             "on", false));
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoid/1/cycle",
+                             "live 120 4 1 80 160 40 12", false));
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoid/1/totals",
+                             "3 120 2 40 110", false));
+  harness.client.publishedMessages.clear();
+
+  harness.modules.sense(0).setPresent(false);
+  pumpMs(harness.modules, 80);
+  harness.poller.update();
+  harness.bridge.update();
+  TEST_ASSERT_EQUAL(0, countTopic(harness.client, "watering/slot/1/solenoid/1"));
+  TEST_ASSERT_EQUAL(0, countTopic(harness.client,
+                                  "watering/slot/1/solenoid/1/cycle"));
+  TEST_ASSERT_EQUAL(0, countTopic(harness.client,
+                                  "watering/slot/1/solenoid/1/totals"));
+  TEST_ASSERT_EQUAL(0, countTopic(harness.client,
+                                  "watering/slot/1/solenoids/fault"));
+}
+
+void testSolenoidRejectedReportStaysPending()
+{
+  SolenoidHarness harness;
+  harness.device.solenoidCount = 1;
+  harness.device.solenoidState[0] = module_protocol::kSolenoidStateOn;
+  plugAndPump(harness.modules, 0, harness.device);
+  learnOutputs(harness, 1);
+  harness.poller.update();
+  harness.client.publishResult = false;
+  const int before = harness.client.publishCallCount;
+  harness.bridge.update();
+  harness.bridge.update();
+  TEST_ASSERT_TRUE(harness.client.publishCallCount > before + 1);
+  harness.client.publishResult = true;
+  harness.client.publishedMessages.clear();
+  harness.bridge.update();
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoid/1/cycle",
+                             "live 120 4 1 80 160 40 12", false));
+  const int once = countTopic(harness.client,
+                              "watering/slot/1/solenoid/1/cycle");
+  harness.bridge.update();
+  TEST_ASSERT_EQUAL(once, countTopic(harness.client,
+                                    "watering/slot/1/solenoid/1/cycle"));
+}
+
 // ========== Runner ==========
 
 /**
@@ -1029,7 +1496,8 @@ void runSolenoidTests()
   RUN_TEST(testPollerQueriesCountThenEachSolenoidAtInterval);
   RUN_TEST(testPollerRequeriesSolenoidCountAfterModuleReset);
   RUN_TEST(testPollerIdleWhenSolenoidCountIsZero);
-  RUN_TEST(testPollerRetriesBusySolenoidStateThenMovesOn);
+  RUN_TEST(testPollerRetriesBusySolenoidStateWithoutGivingUp);
+  RUN_TEST(testPollerGivesUpOnFailedSolenoidState);
   RUN_TEST(testSolenoidCommandSetsEveryOnAndOff);
   RUN_TEST(testSolenoidCommandRepeatsMatchingOnAndOff);
   RUN_TEST(testSolenoidCommandSetsMatchingOnAfterUnknownRead);
@@ -1048,4 +1516,13 @@ void runSolenoidTests()
   RUN_TEST(testConnectedQueryRejectsMalformedPayload);
   RUN_TEST(testConnectedInventoryClearsWhenModuleUnplugged);
   RUN_TEST(testSolenoidBridgeFollowsDeviceId);
+  RUN_TEST(testSolenoidFaultStateIsPublishedAndNotCommanded);
+  RUN_TEST(testSolenoidFaultReasonZeroIsNotReread);
+  RUN_TEST(testSolenoidFaultFailuresWaitAndResetStillRuns);
+  RUN_TEST(testSolenoidResetClearsFaultAndRestoresDesiredOn);
+  RUN_TEST(testSolenoidResetThenSetsDesiredOn);
+  RUN_TEST(testSolenoidReportsFollowOnOffAndFault);
+  RUN_TEST(testSolenoidReportBusyDoesNotBurnFailures);
+  RUN_TEST(testSolenoidUnplugPublishesNoReport);
+  RUN_TEST(testSolenoidRejectedReportStaysPending);
 }
