@@ -108,7 +108,10 @@ constexpr uint8_t kSensorFaultOvercurrent = 1;
 // and kSolenoidStateFault. SET_SOLENOID accepts only off or on.
 // RESET_SOLENOID carries one index and clears that channel's fault.
 // GET_FAULT reasons are kSolenoidFaultDropout, kSolenoidFaultShort,
-// and kSolenoidFaultUndercurrent. Reason 0 is no fault.
+// kSolenoidFaultUndercurrent, kSolenoidFaultNoPower, and
+// kSolenoidFaultPowerLost. Reason 0 is no fault.
+// CHECK_SOLENOIDS is an empty request. The reply is Busy while the
+// presence sweep runs, then Ok with an empty payload.
 // GET_SOLENOID_CYCLE and GET_SOLENOID_TOTALS carry one index.
 // Both replies are 16 bytes, big-endian. Cycle phase bytes are
 // kSolenoidCycleNone, kSolenoidCycleLive, and kSolenoidCycleClosed.
@@ -118,6 +121,7 @@ constexpr uint8_t kCmdSetSolenoid = 0x52;
 constexpr uint8_t kCmdResetSolenoid = 0x53;
 constexpr uint8_t kCmdGetSolenoidCycle = 0x54;
 constexpr uint8_t kCmdGetSolenoidTotals = 0x55;
+constexpr uint8_t kCmdCheckSolenoids = 0x56;
 constexpr uint8_t kMaxSolenoidsPerModule = 16;
 constexpr uint8_t kSolenoidCountPayloadLen = 1;
 constexpr uint8_t kSolenoidStatePayloadLen = 2;
@@ -132,6 +136,8 @@ constexpr uint8_t kSolenoidStateFault = 3;
 constexpr uint8_t kSolenoidFaultDropout = 1;
 constexpr uint8_t kSolenoidFaultShort = 2;
 constexpr uint8_t kSolenoidFaultUndercurrent = 3;
+constexpr uint8_t kSolenoidFaultNoPower = 4;
+constexpr uint8_t kSolenoidFaultPowerLost = 5;
 constexpr uint8_t kSolenoidCycleNone = 0;
 constexpr uint8_t kSolenoidCycleLive = 1;
 constexpr uint8_t kSolenoidCycleClosed = 2;

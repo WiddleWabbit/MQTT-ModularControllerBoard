@@ -666,6 +666,14 @@ bool SolenoidMqttBridge::_formatFaultList(uint8_t moduleSlot, char* out,
     {
       word = "undercurrent";
     }
+    else if (reason == module_protocol::kSolenoidFaultNoPower)
+    {
+      word = "no-power";
+    }
+    else if (reason == module_protocol::kSolenoidFaultPowerLost)
+    {
+      word = "power-lost";
+    }
     int next = 0;
     if (word != nullptr)
     {

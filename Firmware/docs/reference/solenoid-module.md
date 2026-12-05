@@ -47,8 +47,10 @@ GET_FAULT reasons:
 | 1 | dropout | The hold current fell away |
 | 2 | short | The channel shorted |
 | 3 | undercurrent | The hold current stayed low |
+| 4 | no-power | The hold rail did not become good |
+| 5 | power-lost | The hold rail was good, then dropped |
 
-Any other reason byte is published as that number. A reply whose length is not `count * 2`, or whose index byte does not match its position, is a failed read. An empty payload is valid only when the count is 0.
+Any other reason byte is published as that number. `4 none no-power power-lost 9` is four outputs: the second has no power, the third lost power, and the fourth's reason is the unnamed byte 9. A reply whose length is not `count * 2`, or whose index byte does not match its position, is a failed read. An empty payload is valid only when the count is 0.
 
 GET_SOLENOID_CYCLE, big-endian. A phase above 2 is a failed read.
 
@@ -250,7 +252,7 @@ A zero argument selects the poller's own default for that argument. It does not 
 
 ## Tests
 
-`test/test_desktop/test_solenoid.cpp` covers the count, state, and set frames, host rejection unless the slot is an online solenoid, count-then-poll ordering, the immediate cycle and totals after an on or off sample, the 60 second state repeat, a module reset that reads the count again and sends the command again when the state already matches, a count of 0, busy state and on-refresh retries that do not give up, three failed state reads that do give up, a desired state that sets every on and every off, the same command sent again when nothing changed, an on refreshed at the poll interval, disconnected outputs left uncommanded, the 15 minute and 15 second defaults, a configured absence cutoff, fault published as `fault` with a reason list, a reason of 0 that is not reread, three failed fault reads that still allow a reset, `N M reset` clearing one output without restarting the window and restoring a desired on, cycle and totals across on, off, and one fault set, a busy report that does not burn the three tries, a bad cycle frame, silence on the state, fault, cycle, and totals topics after unplug, a rejected report that stays pending, and a new device id. The slot line is published by the bus. The tests use one solenoid module. `test_deep_modules.cpp` drives `SolenoidModule::update()`.
+`test/test_desktop/test_solenoid.cpp` covers the count, state, and set frames, host rejection unless the slot is an online solenoid, count-then-poll ordering, the immediate cycle and totals after an on or off sample, the 60 second state repeat, a module reset that reads the count again and sends the command again when the state already matches, a count of 0, busy state and on-refresh retries that do not give up, three failed state reads that do give up, a desired state that sets every on and every off, the same command sent again when nothing changed, an on refreshed at the poll interval, disconnected outputs left uncommanded, the 15 minute and 15 second defaults, a configured absence cutoff, fault published as `fault` with a reason list, `testSolenoidPowerFaultsAreNamed` publishing `no-power`, `power-lost`, and an unnamed byte as a decimal, a reason of 0 that is not reread, three failed fault reads that still allow a reset, `N M reset` clearing one output without restarting the window and restoring a desired on, cycle and totals across on, off, and one fault set, a busy report that does not burn the three tries, a bad cycle frame, silence on the state, fault, cycle, and totals topics after unplug, a rejected report that stays pending, and a new device id. The slot line is published by the bus. The tests use one solenoid module. `test_deep_modules.cpp` drives `SolenoidModule::update()`.
 
 ## Source
 

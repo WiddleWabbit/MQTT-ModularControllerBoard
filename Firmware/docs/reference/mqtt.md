@@ -149,7 +149,7 @@ The number of on/off words must equal the count the module reported, or the stat
 
 If no accepted on/off command arrives for `kSolenoidCommandTimeoutMs` (15 minutes), every output that is on is turned off. A faulted output stays faulted until `reset`.
 
-Cycle and totals have no request topic. While an output is on they repeat every `kSolenoidInfoIntervalMs` (15 seconds). When a hold ends, the next set waits that same 15 seconds, then repeats every `kSolenoidIdleInfoIntervalMs` (15 minutes) while it stays off. A fault is one set, then those reads stop. The fault list is `{id}/slot/N/solenoids/fault`. `GET_FAULT` follows a fault, and one more list is read after a reset. It is not on the 15-second period.
+Cycle and totals have no request topic. While an output is on they repeat every `kSolenoidInfoIntervalMs` (15 seconds). When a hold ends, the next set waits that same 15 seconds, then repeats every `kSolenoidIdleInfoIntervalMs` (15 minutes) while it stays off. A fault is one set, then those reads stop. The fault list is `{id}/slot/N/solenoids/fault`. The text is the count, then one word per output. The words are `none`, `dropout`, `short`, `undercurrent`, `no-power`, and `power-lost`. Any other reason is a decimal, such as `4 none no-power power-lost 9`. `GET_FAULT` follows a fault, and one more list is read after a reset. It is not on the 15-second period.
 
 Behaviour: [solenoid reference](solenoid-module.md).
 

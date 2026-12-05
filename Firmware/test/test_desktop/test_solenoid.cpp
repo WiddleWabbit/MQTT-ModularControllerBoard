@@ -1182,6 +1182,60 @@ void testSolenoidFaultStateIsPublishedAndNotCommanded()
                     held.device.solenoidState[0]);
 }
 
+void testSolenoidPowerFaultsAreNamed()
+{
+  SolenoidHarness harness;
+  harness.device.solenoidCount = 4;
+  harness.device.solenoidState[0] = module_protocol::kSolenoidStateOff;
+  harness.device.solenoidState[1] = module_protocol::kSolenoidStateFault;
+  harness.device.solenoidState[2] = module_protocol::kSolenoidStateFault;
+  harness.device.solenoidState[3] = module_protocol::kSolenoidStateFault;
+  harness.device.solenoidFaultReasonSet[1] = true;
+  harness.device.solenoidFaultReason[1] = module_protocol::kSolenoidFaultNoPower;
+  harness.device.solenoidFaultReasonSet[2] = true;
+  harness.device.solenoidFaultReason[2] = module_protocol::kSolenoidFaultPowerLost;
+  harness.device.solenoidFaultReasonSet[3] = true;
+  harness.device.solenoidFaultReason[3] = 9;
+  plugAndPump(harness.modules, 0, harness.device);
+
+  bool ready = false;
+  for (int step = 0; step < 16; ++step)
+  {
+    bool statesKnown = true;
+    for (uint8_t index = 0; index < 4; ++index)
+    {
+      SolenoidOutputState state = SolenoidOutputState::Off;
+      if (!harness.poller.solenoidState(0, index, &state))
+      {
+        statesKnown = false;
+      }
+    }
+    if (statesKnown && harness.poller.faultReportKnown(0))
+    {
+      ready = true;
+      break;
+    }
+    harness.poller.update();
+  }
+  TEST_ASSERT_TRUE(ready);
+
+  harness.bridge.update();
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoid/1",
+                             "off", false));
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoid/2",
+                             "fault", false));
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoid/3",
+                             "fault", false));
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoid/4",
+                             "fault", false));
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoids/fault",
+                             "4 none no-power power-lost 9", false));
+  TEST_ASSERT_FALSE(published(harness.client, "watering/slot/1/solenoids/fault",
+                              "4 none no-power power-lost 9", true));
+  TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/solenoids",
+                             "4 1", false));
+}
+
 void testSolenoidFaultReasonZeroIsNotReread()
 {
   SolenoidHarness harness;
@@ -1517,6 +1571,7 @@ void runSolenoidTests()
   RUN_TEST(testConnectedInventoryClearsWhenModuleUnplugged);
   RUN_TEST(testSolenoidBridgeFollowsDeviceId);
   RUN_TEST(testSolenoidFaultStateIsPublishedAndNotCommanded);
+  RUN_TEST(testSolenoidPowerFaultsAreNamed);
   RUN_TEST(testSolenoidFaultReasonZeroIsNotReread);
   RUN_TEST(testSolenoidFaultFailuresWaitAndResetStillRuns);
   RUN_TEST(testSolenoidResetClearsFaultAndRestoresDesiredOn);
