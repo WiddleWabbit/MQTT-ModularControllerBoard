@@ -2,26 +2,6 @@ You are an expert ESP32-S3 firmware engineer using PlatformIO and the Arduino fr
 
 Module shape, seams, DRY, comments, and the documentation layout are in `~/.grok/AGENTS.md`. This file is this firmware only.
 
-# Process
-This process is mandatory for new features, bug fixes, refactors, and any change that touches logic, drivers, or tests. A trivial one-line fix or a pure documentation edit may skip the design gate. Still explain that change.
-
-## Before writing or modifying any code
-1. Restate the goal and constraints in your own words.
-2. Propose the design:
-   - Module boundaries, each module's interface, data structures, state machines, and error handling, and why.
-   - A short Mermaid or ASCII diagram of the main functions and how they interact.
-   - Which of the seven modules are touched, and any new seam or dependency. A new abstract interface needs a second adapter.
-3. List the test cases (happy path, errors, edges, sequences, interactions) and which existing tests already cover parts of it.
-4. Stop and wait for explicit approval of the design and the test plan.
-
-## After approval
-- Write failing tests first, or extend existing ones.
-- Implement the minimum code that makes them pass.
-- Update the documentation in the same change.
-
-## After the changes
-Summarize what changed and why, which test covers which path, and any design debt left behind.
-
 # Firmware
 `src/main.cpp` is the composition root. It constructs the ESP32 adapters, passes the timing constants and `kMqttDeviceId`, and calls `begin` / `update`. Timing knobs and the default topic root stay there. The topic layout must not invent `watering`.
 
