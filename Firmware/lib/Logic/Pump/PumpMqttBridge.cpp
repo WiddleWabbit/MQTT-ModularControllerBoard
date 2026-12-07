@@ -473,6 +473,8 @@ bool PumpMqttBridge::_publishRecord(uint8_t moduleSlot, uint8_t record,
 
 /**
  * Formats one cached info sample or fault reason.
+ * A fault is the count 1 and the reason. One pump occupies the
+ * slot, so the wire index is left out of the text.
  *
  * @param moduleSlot Firmware slot 0..3.
  * @param record Index into the now, cycle, totals, and fault set.
@@ -549,12 +551,10 @@ bool PumpMqttBridge::_formatRecord(uint8_t moduleSlot, uint8_t record,
   const char* name = faultName(report.reason);
   if (name == nullptr)
   {
-    std::snprintf(out, outCap, "%u %u", static_cast<unsigned>(report.reason),
-                  static_cast<unsigned>(report.index));
+    std::snprintf(out, outCap, "1 %u", static_cast<unsigned>(report.reason));
     return true;
   }
-  std::snprintf(out, outCap, "%s %u", name,
-                static_cast<unsigned>(report.index));
+  std::snprintf(out, outCap, "1 %s", name);
   return true;
 }
 

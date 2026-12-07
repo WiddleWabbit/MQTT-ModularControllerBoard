@@ -43,11 +43,11 @@ A state byte is off (`0`), on (`1`), fault (`2`), or disconnected (`3`). `SET_SE
 | State | Meaning | MQTT on `{id}/slot/N/sensor/M` | In the connected list |
 | --- | --- | --- | --- |
 | Off | Loop open. This is how an input boots. | `off` | no |
-| On | Loop closed and a sample is stored. | `connected <int32>` after the reading | yes |
+| On | Loop closed and a sample is stored. | `on <int32>` after the reading | yes |
 | Fault | Latched. On and off do nothing. | `fault` | no |
 | Disconnected | Loop closed, jack empty. | `disconnected` | no |
 
-There is no payload word `on`. On is `connected` plus the raw value. Storing the on state does not publish until that reading is stored. Until then the previous payload stays, including across the `Busy` reply from `SET_SENSOR` on. That gap publishes nothing.
+A stored reading is `on` and the raw value. Storing the on state does not publish until that reading is stored. Until then the previous payload stays, including across the `Busy` reply from `SET_SENSOR` on. That gap publishes nothing.
 
 Desired on is satisfied by on and disconnected for a later poll, so that poll does not send `SET_SENSOR` again. Desired off is satisfied by off. Fault matches neither, and `SET_SENSOR` is not sent while the input is faulted. Each accepted `on` still sends `SET_SENSOR` once the state is known, including when the stored state is already on or disconnected. The pass after that set reads the state, and reads the value when the confirm is on. An accepted `off` sends `SET_SENSOR` only when the stored state is not off.
 
@@ -107,7 +107,7 @@ That commands sensor 2 on module slot 1. The words are `on`, `off`, and `reset`,
 
 `on` and `off` store the desired state. `reset` stores a reset and does not change the desired state. The callback does not touch I2C.
 
-After the state is known, the next poller pass sends `SET_SENSOR` for a pending `on`, including when the stored state is already on or disconnected. A pending `off` is sent only when the stored state is not off. Fault does not send either. A missing fault reason is read first. The pass after an `off` is `GET_SENSOR_STATE`. After an `on`, that state read waits `kSensorReadingDelayMs`. During the wait the previous payload stays, and a due periodic cycle skips that input. When the confirm is on, the pass after that is `GET_SENSOR_READING`, and the bridge publishes `connected <value>`. When the confirm is disconnected, the bridge publishes `disconnected` and does not read. Off publishes `off`. None of these wait for the periodic cycle. Two `on` payloads that arrive before that send become one `SET_SENSOR`. A later poll that is still on or disconnected does not send `on` again.
+After the state is known, the next poller pass sends `SET_SENSOR` for a pending `on`, including when the stored state is already on or disconnected. A pending `off` is sent only when the stored state is not off. Fault does not send either. A missing fault reason is read first. The pass after an `off` is `GET_SENSOR_STATE`. After an `on`, that state read waits `kSensorReadingDelayMs`. During the wait the previous payload stays, and a due periodic cycle skips that input. When the confirm is on, the pass after that is `GET_SENSOR_READING`, and the bridge publishes `on <value>`. When the confirm is disconnected, the bridge publishes `disconnected` and does not read. Off publishes `off`. None of these wait for the periodic cycle. Two `on` payloads that arrive before that send become one `SET_SENSOR`. A later poll that is still on or disconnected does not send `on` again.
 
 `reset` sends `RESET_SENSOR` once the state is known. A missing fault reason is read first. The reply is published. If the input is still desired on, a later pass sends `SET_SENSOR` on. A reset that is still faulted is published and not followed by a set. A periodic state that shows fault does not send `RESET_SENSOR`.
 
@@ -122,7 +122,7 @@ payload: 1 2
 
 That asks for sensor 2 on module slot 1. It does not turn the input on. The slot must be 1..4 and the sensor must be 1..16. Anything else is ignored and publishes nothing.
 
-The callback enqueues the request. Up to four requests can wait. A fifth, while four are still waiting, is dropped and publishes nothing. The state is read first when it is not known. A state other than on publishes that word and does not send `GET_SENSOR_READING`. On sends the reading, and the bridge publishes `connected <value>`.
+The callback enqueues the request. Up to four requests can wait. A fifth, while four are still waiting, is dropped and publishes nothing. The state is read first when it is not known. A state other than on publishes that word and does not send `GET_SENSOR_READING`. On sends the reading, and the bridge publishes `on <value>`.
 
 If the named input is outside the module's reported count, the host does not send I2C and the bridge publishes nothing. The same silence applies when the slot can never answer (empty, fault, unsupported, or a different type) or when three attempts come back busy or failed. The slot line is the notice that the board has left. The retain rule is in the [MQTT reference](mqtt.md).
 
@@ -143,7 +143,7 @@ An input whose state is on is listed before its reading has been stored.
 | Topic | Direction | Payload |
 | --- | --- | --- |
 | `{id}/slot/N` | publish, QoS 0, retain off | Slot status from `ModuleSlotPublisher`, such as `Online Sensor addr=0x10 board 2 firmware 1` |
-| `{id}/slot/N/sensor/M` | publish, QoS 0, retain off | `off`, `fault`, `disconnected`, or `connected <int32>` |
+| `{id}/slot/N/sensor/M` | publish, QoS 0, retain off | `off`, `fault`, `disconnected`, or `on <int32>` |
 | `{id}/slot/N/sensors` | publish, QoS 0, retain off | count, then indexes whose state is on, such as `2 1` |
 | `{id}/slot/N/sensors/fault` | publish, QoS 0, retain off | count, then one reason per input, such as `3 none overcurrent none` |
 | `{id}/sensor` | subscribe, QoS 1 | `N M on`, `N M off`, or `N M reset` |
@@ -160,16 +160,16 @@ Successful observations use these payloads. None of them are retained:
 off
 fault
 disconnected
-connected 2500
-connected -4
+on 2500
+on -4
 ```
 
-`connected` is followed by the raw int32. `disconnected` is a closed loop with an empty jack. It is not the word used for off or for fault.
+`on` is followed by the raw int32. `disconnected` is a closed loop with an empty jack. It is not the word used for off or for fault.
 
 | Event | Topic | Payload | Retained |
 | --- | --- | --- | --- |
 | State is off, fault, or disconnected | `{id}/slot/N/sensor/M` | `off`, `fault`, or `disconnected` | no |
-| Reading stored while on | `{id}/slot/N/sensor/M` | `connected <value>` | no |
+| Reading stored while on | `{id}/slot/N/sensor/M` | `on <value>` | no |
 | Immediate read of a state other than on | `{id}/slot/N/sensor/M` | that state's word | no |
 | Immediate read fails, or the sensor number is outside the reported count | — | nothing | — |
 | Slot is no longer an online sensor, or the new count drops an input that had a result | `{id}/slot/N` | the new slot line, such as `Empty` | no |
@@ -204,7 +204,7 @@ MQTT {id}/sensor           payload "1 1 on"
 I2C  SET_SENSOR            index 0, on     (Busy, previous "off" stays)
 I2C  GET_SENSOR_STATE      index 0         (on, no reading yet)
 I2C  GET_SENSOR_READING    index 0
-MQTT {id}/slot/1/sensor/1  "connected 2500"
+MQTT {id}/slot/1/sensor/1  "on 2500"
 MQTT {id}/slot/1/sensors   "2 1"
 ```
 
@@ -213,7 +213,7 @@ About one poll interval after input 2's state, the state queries run again. An i
 ```text
 MQTT {id}/sensor/read  payload "1 1"
 I2C  GET_SENSOR_READING    index 0
-MQTT {id}/slot/1/sensor/1  "connected 2500"
+MQTT {id}/slot/1/sensor/1  "on 2500"
 ```
 
 The same read for an input that is off publishes `off` and does not send `GET_SENSOR_READING`.
@@ -239,7 +239,7 @@ There is no command-absence cutoff. Sensors are not turned off because `{id}/sen
 - Command frames, a bad state byte, a short payload, and rejection unless the slot is an online sensor: `testHostReadsSensorCountConnectedAndReading`, `testHostRejectsSensorQueryUnlessOnlineSensor`, `testHostRejectsShortSensorPayload`.
 - Count, then state, then a reading only when on, and the 60 second gap: `testPollerQueriesCountThenEachSensorAtInterval`. Three busy state replies skip that input: `testPollerRetriesBusyThenMovesOn`.
 - Boot publishes `off` and does not read: `testBootPublishesOffAndDoesNotRead`.
-- `1 1 on` sends `SET_SENSOR`, then `GET_SENSOR_STATE`, then `GET_SENSOR_READING`, and publishes `connected` without waiting out the interval when the reading delay is zero: `testSensorOnConfirmsStateThenPublishesReading`. With `kSensorReadingDelayMs` of 1000, that state read waits one second, then publishes `connected <value>`: `testSensorOnWaitsThenPublishesLiveReading`. An open jack publishes `disconnected` after that same wait, and not before it, and does not read: `testSensorOnWithOpenJackPublishesDisconnected`, `testSensorOpenJackPublishesDisconnectedAfterDelay`. An `off` still confirms on the next pass when the delay is set: `testSensorOffConfirmsImmediatelyWhenReadingDelayIsSet`. A due periodic cycle during the wait reads the other input and leaves this one until the delay elapses: `testSensorSettleSkipsPeriodicReadOfThatInput`. A second `off` while already off confirms state and does not send `SET_SENSOR`: `testSensorOffConfirmsAndSecondOffSkipsSet`. An `on` while already on, and an `on` while disconnected, each send `SET_SENSOR` on: `testSensorOnWhileAlreadyOnSendsSet`, `testSensorOnWhileDisconnectedSendsSet`. A second `on` after that send does too. Two `on` payloads before the send become one `SET_SENSOR`: `testSensorOnsBeforeSendCollapseToOneSet`. The 60 second poll does not send it again: `testSensorDisconnectedOnIsNotRepeatedByPoll`. An `on` while the controller still says disconnected closes a loop the daughter has opened: `testSensorOnReclosesLoopThatDroppedOff`.
+- `1 1 on` sends `SET_SENSOR`, then `GET_SENSOR_STATE`, then `GET_SENSOR_READING`, and publishes `on` without waiting out the interval when the reading delay is zero: `testSensorOnConfirmsStateThenPublishesReading`. With `kSensorReadingDelayMs` of 1000, that state read waits one second, then publishes `on <value>`: `testSensorOnWaitsThenPublishesLiveReading`. An open jack publishes `disconnected` after that same wait, and not before it, and does not read: `testSensorOnWithOpenJackPublishesDisconnected`, `testSensorOpenJackPublishesDisconnectedAfterDelay`. An `off` still confirms on the next pass when the delay is set: `testSensorOffConfirmsImmediatelyWhenReadingDelayIsSet`. A due periodic cycle during the wait reads the other input and leaves this one until the delay elapses: `testSensorSettleSkipsPeriodicReadOfThatInput`. A second `off` while already off confirms state and does not send `SET_SENSOR`: `testSensorOffConfirmsAndSecondOffSkipsSet`. An `on` while already on, and an `on` while disconnected, each send `SET_SENSOR` on: `testSensorOnWhileAlreadyOnSendsSet`, `testSensorOnWhileDisconnectedSendsSet`. A second `on` after that send does too. Two `on` payloads before the send become one `SET_SENSOR`: `testSensorOnsBeforeSendCollapseToOneSet`. The 60 second poll does not send it again: `testSensorDisconnectedOnIsNotRepeatedByPoll`. An `on` while the controller still says disconnected closes a loop the daughter has opened: `testSensorOnReclosesLoopThatDroppedOff`.
 - Fault ignores on and off. Only `reset` sends `RESET_SENSOR`, and a desired on is applied after the input is off: `testSensorFaultIgnoresOnAndOffUntilReset`. A periodic fault is not reset. The next pass reads `GET_FAULT` once: `testPeriodicFaultIsNotReset`.
 - The fault list is one record per input. Input 2 overcurrent publishes `3 none overcurrent none`, and a later fault reads the list once more: `testHostReadsSensorFaultList`, `testSensorFaultListPublishesReasons`. On and off do not send `GET_FAULT`: `testSensorOnAndOffDoNotReadFault`. Reset publishes `none` with no second read: `testSensorFaultClearPublishesNoneWithoutRead`. Three busy replies wait out the poll interval: `testSensorFaultReadWaitsAfterThreeBusyReplies`. The fault read runs before a confirm and before a reset: `testSensorFaultReadRunsBeforeConfirm`, `testSensorFaultReadRunsBeforeReset`. An odd payload and `Unsupported` store nothing: `testSensorFaultBadListIsNotStored`, `testSensorFaultUnsupportedIsNotStored`. Reason `9` publishes `1 9`, and unplug publishes nothing on the fault topic: `testSensorFaultDecimalReasonAndUnplug`.
 - An immediate read of an off input publishes `off` and does not read: `testImmediateReadOfOffPublishesOff`. A fifth queued read is dropped: `testFifthSensorReadIsDropped`.

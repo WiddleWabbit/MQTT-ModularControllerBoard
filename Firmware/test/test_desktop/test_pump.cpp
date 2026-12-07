@@ -1249,7 +1249,7 @@ void testPumpFaultReasonIsPublishedOnce()
   TEST_ASSERT_EQUAL(module_protocol::kCmdGetFault, lastCommand(harness.modules));
   harness.bridge.update();
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/pump/fault",
-                             "slow-start 0", false));
+                             "1 slow-start", false));
   const int once = countTopic(harness.client, "watering/slot/1/pump/fault");
 
   const size_t afterFault = harness.modules.bus.protocolOpCount();
@@ -1280,7 +1280,7 @@ void testPumpFaultReasonZeroAndUnknownArePublished()
   TEST_ASSERT_EQUAL(module_protocol::kCmdGetFault, lastCommand(none.modules));
   none.bridge.update();
   TEST_ASSERT_TRUE(published(none.client, "watering/slot/1/pump/fault",
-                             "none 0", false));
+                             "1 none", false));
   const size_t afterNone = none.modules.bus.protocolOpCount();
   none.poller.update();
   TEST_ASSERT_EQUAL(module_protocol::kCmdGetPumpNow, lastCommand(none.modules));
@@ -1294,7 +1294,7 @@ void testPumpFaultReasonZeroAndUnknownArePublished()
   unknown.poller.update();
   unknown.bridge.update();
   TEST_ASSERT_TRUE(published(unknown.client, "watering/slot/1/pump/fault",
-                             "9 0", false));
+                             "1 9", false));
 }
 
 void testPumpResetPublishesNoneWithoutFaultRead()
@@ -1315,7 +1315,7 @@ void testPumpResetPublishesNoneWithoutFaultRead()
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/pump", "off",
                              false));
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/pump/fault",
-                             "none 0", false));
+                             "1 none", false));
 }
 
 void testPumpControlPreemptsInfo()
@@ -1429,7 +1429,7 @@ void testPumpFaultBusyWaitsThenRetries()
                     lastCommand(harness.modules));
   harness.bridge.update();
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/pump/fault",
-                             "stuck-on 0", false));
+                             "1 stuck-on", false));
 }
 
 void testPumpInfoTopicsStayQuietOnUnplug()
@@ -1478,7 +1478,7 @@ void testPumpFaultTopicStaysQuietOnUnplug()
   harness.poller.update();
   harness.bridge.update();
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/pump/fault",
-                             "undercurrent 0", false));
+                             "1 undercurrent", false));
   const int once = countTopic(harness.client, "watering/slot/1/pump/fault");
 
   harness.modules.sense(0).setPresent(false);

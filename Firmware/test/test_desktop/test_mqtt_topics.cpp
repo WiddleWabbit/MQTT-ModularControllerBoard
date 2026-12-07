@@ -11,8 +11,8 @@ void testMqttTopicLayoutBuildsPlantRoomTopics()
   TEST_ASSERT_EQUAL(1, topics.generation());
   TEST_ASSERT_EQUAL_STRING("plant-room/slot", topics.slotPrefix());
   TEST_ASSERT_EQUAL_STRING("plant-room/controller", topics.controller());
-  TEST_ASSERT_EQUAL_STRING("plant-room/solenoids", topics.solenoidCommand());
-  TEST_ASSERT_EQUAL_STRING("plant-room/solenoids/connected",
+  TEST_ASSERT_EQUAL_STRING("plant-room/solenoid", topics.solenoidCommand());
+  TEST_ASSERT_EQUAL_STRING("plant-room/solenoid/connected",
                            topics.solenoidConnected());
   TEST_ASSERT_EQUAL_STRING("plant-room/pump", topics.pumpCommand());
   TEST_ASSERT_EQUAL_STRING("plant-room/sensor/read", topics.sensorRead());
@@ -23,9 +23,9 @@ void testMqttTopicLayoutBuildsPlantRoomTopics()
                     topics.subscriptionCount());
 
   const MqttSubscription* subscriptions = topics.subscriptions();
-  TEST_ASSERT_EQUAL_STRING("plant-room/solenoids", subscriptions[0].topic);
+  TEST_ASSERT_EQUAL_STRING("plant-room/solenoid", subscriptions[0].topic);
   TEST_ASSERT_EQUAL(1, subscriptions[0].qos);
-  TEST_ASSERT_EQUAL_STRING("plant-room/solenoids/connected",
+  TEST_ASSERT_EQUAL_STRING("plant-room/solenoid/connected",
                            subscriptions[1].topic);
   TEST_ASSERT_EQUAL(1, subscriptions[1].qos);
   TEST_ASSERT_EQUAL_STRING("plant-room/pump", subscriptions[2].topic);
@@ -56,14 +56,14 @@ void testMqttTopicLayoutSetDeviceIdBumpsGenerationOnce()
   TEST_ASSERT_EQUAL_STRING("shed", topics.deviceId());
   TEST_ASSERT_EQUAL_STRING("shed/slot", topics.slotPrefix());
   TEST_ASSERT_EQUAL_STRING("shed/controller", topics.controller());
-  TEST_ASSERT_EQUAL_STRING("shed/solenoids", topics.solenoidCommand());
-  TEST_ASSERT_EQUAL_STRING("shed/solenoids/connected",
+  TEST_ASSERT_EQUAL_STRING("shed/solenoid", topics.solenoidCommand());
+  TEST_ASSERT_EQUAL_STRING("shed/solenoid/connected",
                            topics.solenoidConnected());
   TEST_ASSERT_EQUAL_STRING("shed/pump", topics.pumpCommand());
   TEST_ASSERT_EQUAL_STRING("shed/sensor/read", topics.sensorRead());
   TEST_ASSERT_EQUAL_STRING("shed/sensor/connected", topics.sensorConnected());
   TEST_ASSERT_EQUAL_STRING("shed/sensor", topics.sensorCommand());
-  TEST_ASSERT_EQUAL_STRING("shed/solenoids",
+  TEST_ASSERT_EQUAL_STRING("shed/solenoid",
                            topics.subscriptions()[0].topic);
 }
 

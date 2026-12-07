@@ -6,13 +6,13 @@ Source: `lib/Logic/Solenoid/SolenoidModule.h`, `SolenoidPoller.h`, `SolenoidMqtt
 
 ## Purpose
 
-Type `0x0100` drives up to 16 outputs. The host learns the count when the module is identified, reads each output, and publishes the state. `{id}/solenoids` names the desired on/off state of every output, and it also carries one reset. Each accepted on/off command sends `SET_SOLENOID` for every `on` and every `off`, including when the known state already matches. A known fault or a disconnected output is not sent `SET`.
+Type `0x0100` drives up to 16 outputs. The host learns the count when the module is identified, reads each output, and publishes the state. `{id}/solenoid` names the desired on/off state of every output, and it also carries one reset. Each accepted on/off command sends `SET_SOLENOID` for every `on` and every `off`, including when the known state already matches. A known fault or a disconnected output is not sent `SET`.
 
 The host sends these commands only while the slot is `Online`, the type is `0x0100`, and the protocol version is 1. `ECHO` is not part of this type.
 
 ## Classes
 
-`SolenoidModule::update()` runs `SolenoidPoller`, then `SolenoidMqttBridge`. The constructor registers one MQTT handler. That handler serves both `{id}/solenoids` and `{id}/solenoids/connected`.
+`SolenoidModule::update()` runs `SolenoidPoller`, then `SolenoidMqttBridge`. The constructor registers one MQTT handler. That handler serves both `{id}/solenoid` and `{id}/solenoid/connected`.
 
 The poller decides the query. The bridge records desired state and reset, and publishes. Neither calls `I2cMaster`.
 
@@ -101,7 +101,7 @@ Leaving `Online` drops the cache. A sense gap that leaves the slot `Online` keep
 7. A new periodic state step, same exchange as step 5, when `nextPollAt` is due.
 
 ```text
-topic:   {id}/solenoids
+topic:   {id}/solenoid
 payload: 1 on on off off
 ```
 
@@ -120,7 +120,7 @@ solenoid 4 disconnected or fault, desired off -> no SET
 
 ### Reset
 
-`{id}/solenoids` with `N M reset` asks to clear output `M` on slot `N`. Both numbers are 1-based. `1 2 reset` clears solenoid 2 on slot 1, which is wire index 1. The payload must end after `reset`. An extra token, a solenoid number of 0, or a number above 16 is ignored. The handler calls `commandReset` and does not call `commandStates`, so the absence window stays where it is and the other outputs keep their desired state.
+`{id}/solenoid` with `N M reset` asks to clear output `M` on slot `N`. Both numbers are 1-based. `1 2 reset` clears solenoid 2 on slot 1, which is wire index 1. The payload must end after `reset`. An extra token, a solenoid number of 0, or a number above 16 is ignored. The handler calls `commandReset` and does not call `commandStates`, so the absence window stays where it is and the other outputs keep their desired state.
 
 After the reply is off, a later pass sends `SET` on when that output is still desired on. A successful reset sets `faultRefresh`, so the next pass reads `GET_FAULT` before that `SET`.
 
@@ -152,13 +152,13 @@ An on that arrives during the off wait returns to the 15-second period immediate
 
 ### Connected outputs
 
-`{id}/solenoids/connected` with payload `N` asks for the connected-output list of slot `N`. The handler records that request. It does not record desired state, and it does not restart the absence window. Extra tokens are ignored.
+`{id}/solenoid/connected` with payload `N` asks for the connected-output list of slot `N`. The handler records that request. It does not record desired state, and it does not restart the absence window. Extra tokens are ignored.
 
 The reply is published on `{id}/slot/N/solenoids` with retain off. The text is the count, then each connected index, 1-based. An index is listed when that output is `on` or `off`. A `disconnected` or `fault` output is omitted. Four outputs with 1, 2, and 4 connected is `4 1 2 4`. A count of 0 is `0`. All disconnected is the count alone, such as `4`.
 
 ### Command absence
 
-`{id}/solenoids` on/off commands are expected about once a minute. Each accepted command is forwarded in full, so the solenoid board's hold restarts on either an `on` or an `off`. While the window stays open, an output that remains on is sent `SET_SOLENOID` on again at `kSolenoidPollIntervalMs`. An output that should stay off is not repeated on that interval. If no accepted on/off command arrives for 15 minutes, the controller turns every output that is on off. An output that is already off, disconnected, or fault is not commanded. A reset does not restart the window.
+`{id}/solenoid` on/off commands are expected about once a minute. Each accepted command is forwarded in full, so the solenoid board's hold restarts on either an `on` or an `off`. While the window stays open, an output that remains on is sent `SET_SOLENOID` on again at `kSolenoidPollIntervalMs`. An output that should stay off is not repeated on that interval. If no accepted on/off command arrives for 15 minutes, the controller turns every output that is on off. An output that is already off, disconnected, or fault is not commanded. A reset does not restart the window.
 
 The window is `kSolenoidCommandTimeoutMs` in `src/main.cpp` (`15UL * 60UL * 1000UL`). It starts when the poller first runs. Each accepted on/off command restarts it, including a command whose length later does not match the module. A malformed payload does not. A module that comes online after the window has elapsed is turned off once its count is known, for outputs that are on. The next accepted on/off command restarts the window.
 
@@ -176,8 +176,8 @@ Each solenoid slot has its own count, states, fault list, reports, and poll time
 | --- | --- | --- |
 | `{id}/slot/N` | publish, QoS 0, retain off | Slot status from `ModuleSlotPublisher`, such as `Online Solenoid addr=0x10 board 1 firmware 3` |
 | `{id}/slot/N/solenoid/M` | publish, QoS 0, retain off | `on`, `off`, `disconnected`, or `fault` |
-| `{id}/solenoids` | subscribe, QoS 1 | `N on off ...` or `N M reset` |
-| `{id}/solenoids/connected` | subscribe, QoS 1 | `N` |
+| `{id}/solenoid` | subscribe, QoS 1 | `N on off ...` or `N M reset` |
+| `{id}/solenoid/connected` | subscribe, QoS 1 | `N` |
 | `{id}/slot/N/solenoids` | publish, QoS 0, retain off | count, then connected indexes, such as `4 1 2 4` |
 | `{id}/slot/N/solenoids/fault` | publish, QoS 0, retain off | count, then one reason word per output, such as `4 none dropout none short` |
 | `{id}/slot/N/solenoid/M/cycle` | publish, QoS 0, retain off | `live 120 4 1 80 160 40 12` |
@@ -195,13 +195,13 @@ Each stored state or report is published, including a repeat of the same text, o
 | `GET_FAULT` completes, a fault clears, or a reset's list returns | `{id}/slot/N/solenoids/fault` | `4 none dropout none short` | no |
 | `GET_SOLENOID_CYCLE` succeeds | `{id}/slot/N/solenoid/M/cycle` | `live 120 4 1 80 160 40 12` | no |
 | `GET_SOLENOID_TOTALS` succeeds | `{id}/slot/N/solenoid/M/totals` | `3 120 2 40 110` | no |
-| Count and every output state are known, the connected set changes, or `{id}/solenoids/connected` asks again | `{id}/slot/N/solenoids` | `4 1 2 4` | no |
+| Count and every output state are known, the connected set changes, or `{id}/solenoid/connected` asks again | `{id}/slot/N/solenoids` | `4 1 2 4` | no |
 | Slot is no longer an online solenoid | — | state, inventory, fault list, cycle, and totals are left as last published | — |
 | Bridge pass with no new sample | — | those topics are not repeated | — |
 
 Output states, the lists, the reports, and the slot line are not retained. A copy already stored on the broker stays until it is removed there. The retain rule is in the [MQTT reference](mqtt.md).
 
-The inventory text is the count, then each connected index. It is compared as text. An unchanged inventory is not sent again unless `{id}/solenoids/connected` asked. A fault list that is waiting for a new reason keeps the last payload.
+The inventory text is the count, then each connected index. It is compared as text. An unchanged inventory is not sent again unless `{id}/solenoid/connected` asked. A fault list that is waiting for a new reason keeps the last payload.
 
 A failed periodic step publishes nothing for that output. The next successful read or set is published with retain off.
 
@@ -220,7 +220,7 @@ MQTT {id}/slot/1/solenoid/3  "off"
 I2C  GET_SOLENOID_STATE index 3
 MQTT {id}/slot/1/solenoid/4  "off"
 
-MQTT {id}/solenoids  payload "1 on on off off"
+MQTT {id}/solenoid  payload "1 on on off off"
 I2C  SET_SOLENOID index 0 on
 MQTT {id}/slot/1/solenoid/1  "on"
 I2C  SET_SOLENOID index 1 on
@@ -237,6 +237,8 @@ The same payload received again sends those four `SET` commands again. About one
 
 An index outside the reported count is `BadLength`. The host treats a count above 16, a state byte other than 0, 1, 2, or 3, a cycle phase above 2, a totals pad that is not 0, or a mismatched index as a failed query. `Busy` repeats the same command and does not spend one of the three tries. A busy solenoid query does not, by itself, move the slot to `Fault`.
 
+A command on `{id}/solenoids` or `{id}/solenoids/connected` is ignored. Those topics are not subscribed, and the absence window is not restarted.
+
 A failed query is tried up to three times for that step. The cycle then moves on. Three failed count queries wait `kSolenoidPollIntervalMs`. Three failed fault-list reads wait that same interval, and a waiting reset still runs. Three failed on refreshes end that step, and the next cycle tries the on again while that output is still on. A later state poll that still shows an output on, while the absence cutoff is in effect, tries off again. A poll that shows an output off while the command still wants it on sends `SET` on again. A reply of fault or disconnected ends that `SET` immediately.
 
 ## Configuration
@@ -252,7 +254,7 @@ A zero argument selects the poller's own default for that argument. It does not 
 
 ## Tests
 
-`test/test_desktop/test_solenoid.cpp` covers the count, state, and set frames, host rejection unless the slot is an online solenoid, count-then-poll ordering, the immediate cycle and totals after an on or off sample, the 60 second state repeat, a module reset that reads the count again and sends the command again when the state already matches, a count of 0, busy state and on-refresh retries that do not give up, three failed state reads that do give up, a desired state that sets every on and every off, the same command sent again when nothing changed, an on refreshed at the poll interval, disconnected outputs left uncommanded, the 15 minute and 15 second defaults, a configured absence cutoff, fault published as `fault` with a reason list, `testSolenoidPowerFaultsAreNamed` publishing `no-power`, `power-lost`, and an unnamed byte as a decimal, a reason of 0 that is not reread, three failed fault reads that still allow a reset, `N M reset` clearing one output without restarting the window and restoring a desired on, cycle and totals across on, off, and one fault set, a busy report that does not burn the three tries, a bad cycle frame, silence on the state, fault, cycle, and totals topics after unplug, a rejected report that stays pending, and a new device id. The slot line is published by the bus. The tests use one solenoid module. `test_deep_modules.cpp` drives `SolenoidModule::update()`.
+`test/test_desktop/test_solenoid.cpp` covers the count, state, and set frames, host rejection unless the slot is an online solenoid, count-then-poll ordering, the immediate cycle and totals after an on or off sample, the 60 second state repeat, a module reset that reads the count again and sends the command again when the state already matches, a count of 0, busy state and on-refresh retries that do not give up, three failed state reads that do give up, a desired state that sets every on and every off, the same command sent again when nothing changed, an on refreshed at the poll interval, disconnected outputs left uncommanded, the 15 minute and 15 second defaults, a configured absence cutoff, fault published as `fault` with a reason list, `testSolenoidPowerFaultsAreNamed` publishing `no-power`, `power-lost`, and an unnamed byte as a decimal, a reason of 0 that is not reread, three failed fault reads that still allow a reset, `N M reset` clearing one output without restarting the window and restoring a desired on, cycle and totals across on, off, and one fault set, a busy report that does not burn the three tries, a bad cycle frame, silence on the state, fault, cycle, and totals topics after unplug, a rejected report that stays pending, and a new device id. A payload on `{id}/solenoids` or `{id}/solenoids/connected` is ignored: `testSolenoidPluralCommandTopicIsIgnored`. The slot line is published by the bus. The tests use one solenoid module. `test_deep_modules.cpp` drives `SolenoidModule::update()`.
 
 ## Source
 

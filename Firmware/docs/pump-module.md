@@ -38,7 +38,7 @@ flowchart TD
   pub -->|no| quiet["Do not repeat it"]
 ```
 
-Control still wins the pass. A reset waits until the state is known. When it returns off or on and the desired state still differs, a later pass sends `SET_PUMP`. A reset that still returns fault is published and not followed by `SET_PUMP`. Leaving a fault publishes `none 0` on the fault topic without another I2C read.
+Control still wins the pass. A reset waits until the state is known. When it returns off or on and the desired state still differs, a later pass sends `SET_PUMP`. A reset that still returns fault is published and not followed by `SET_PUMP`. Leaving a fault publishes `1 none` on the fault topic without another I2C read.
 
 ## What is stored, and who reads it
 

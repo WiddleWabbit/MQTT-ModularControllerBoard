@@ -733,8 +733,8 @@ bool SensorMqttBridge::_formatSample(uint8_t moduleSlot, uint8_t sensorIndex,
 
 /**
  * Formats the text for one stored state.
- * An on input uses its raw value. The caller skips an on input
- * that does not have a value yet.
+ * An on input with a stored value is "on" and that raw number.
+ * The caller skips an on input that does not have a value yet.
  *
  * @param state Stored state.
  * @param hasValue True when value is a stored reading.
@@ -767,5 +767,5 @@ void SensorMqttBridge::_formatState(SensorState state, bool hasValue,
     std::snprintf(out, outCap, "off");
     return;
   }
-  std::snprintf(out, outCap, "connected %ld", static_cast<long>(value));
+  std::snprintf(out, outCap, "on %ld", static_cast<long>(value));
 }

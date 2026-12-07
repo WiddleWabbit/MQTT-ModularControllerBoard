@@ -23,9 +23,9 @@ Publish a command with retain off. A retained command is delivered again each ti
 | Turn one sensor input on, off, or reset it | `{id}/sensor`              | `1 2 on`                      | `{id}/slot/1/sensor/2`                         |
 | One sensor reading                         | `{id}/sensor/read`         | `1 2`                         | `{id}/slot/1/sensor/2`                         |
 | Which sensor inputs are on                 | `{id}/sensor/connected`    | `1`                           | `{id}/slot/1/sensors`                          |
-| Desired state of every solenoid output     | `{id}/solenoids`           | `1 on on off off`             | `{id}/slot/1/solenoid/1` and the other outputs |
-| Clear one solenoid fault                   | `{id}/solenoids`           | `1 2 reset`                   | `{id}/slot/1/solenoid/2`                       |
-| Which solenoid outputs are connected       | `{id}/solenoids/connected` | `1`                           | `{id}/slot/1/solenoids`                        |
+| Desired state of every solenoid output     | `{id}/solenoid`            | `1 on on off off`             | `{id}/slot/1/solenoid/1` and the other outputs |
+| Clear one solenoid fault                   | `{id}/solenoid`            | `1 2 reset`                   | `{id}/slot/1/solenoid/2`                       |
+| Which solenoid outputs are connected       | `{id}/solenoid/connected`  | `1`                           | `{id}/slot/1/solenoids`                        |
 | Solenoid fault list, cycle, or totals      | —                          | the controller publishes this | `{id}/slot/1/solenoids/fault`, and `{id}/slot/1/solenoid/1/cycle` and `/totals` |
 | Pump on, off, or reset                     | `{id}/pump`                | `1 on`                        | `{id}/slot/1/pump`                             |
 | Pump live sample, cycle, totals, or fault  | —                          | the controller publishes this | `{id}/slot/1/pump/now` and cycle, totals, fault |
@@ -53,8 +53,8 @@ All six are QoS 1. They are not stored in NVS. `set mqtt.prefix` rebuilds the li
 
 | Topic | Payload | Handler |
 | --- | --- | --- |
-| `{id}/solenoids` | `N on off ...` or `N M reset` | Solenoid bridge |
-| `{id}/solenoids/connected` | `N` | Solenoid bridge, same handler |
+| `{id}/solenoid` | `N on off ...` or `N M reset` | Solenoid bridge |
+| `{id}/solenoid/connected` | `N` | Solenoid bridge, same handler |
 | `{id}/pump` | `N on`, `N off`, or `N reset` | Pump bridge |
 | `{id}/sensor/read` | `N M` | Sensor bridge |
 | `{id}/sensor/connected` | `N` | Sensor bridge, same handler |
@@ -78,11 +78,11 @@ The result is published on `{id}/slot/N/sensor/M` with retain off. A read does n
 off
 fault
 disconnected
-connected 2500
-connected -4
+on 2500
+on -4
 ```
 
-`connected` is followed by one raw int32. There is no payload word `on`.
+`on` is followed by one raw int32. `off`, `fault`, and `disconnected` have no number.
 
 A read that cannot be done publishes nothing. The request waits while the slot is still coming online or the count is not known yet. Up to four reads can wait. A fifth, while four are waiting, is dropped.
 
@@ -98,7 +98,7 @@ mosquitto_pub -h <broker> -t watering/sensor -q 1 -m "1 2 off"
 mosquitto_pub -h <broker> -t watering/sensor -q 1 -m "1 2 reset"
 ```
 
-The words are lowercase `on`, `off`, and `reset`. The result is published on `{id}/slot/N/sensor/M` with retain off, using the same words as a reading. Each accepted `on` is sent to the module, including when that input is already on or disconnected. An `off` is sent only when the stored state is not off. After an `on`, the controller waits `kSensorReadingDelayMs` (1 second) before it reads the state, then reads the value when that state is on. The previous payload stays during that second. An `off` is confirmed on the next pass. Neither waits for the 60 second cycle. A later poll does not send `on` again. `reset` is the only command that clears a fault. The input is left off. If it is still desired on, a later pass turns it on. There is no silence timer.
+The words are lowercase `on`, `off`, and `reset`. The result is published on `{id}/slot/N/sensor/M` with retain off. Off, fault, and disconnected use that word. A stored reading is `on` and the raw number. Each accepted `on` is sent to the module, including when that input is already on or disconnected. An `off` is sent only when the stored state is not off. After an `on`, the controller waits `kSensorReadingDelayMs` (1 second) before it reads the state, then reads the value when that state is on. The previous payload stays during that second. An `off` is confirmed on the next pass. Neither waits for the 60 second cycle. A later poll does not send `on` again. `reset` is the only command that clears a fault. The input is left off. If it is still desired on, a later pass turns it on. There is no silence timer.
 
 A fault state is followed by one `GET_FAULT`. The controller publishes the list on `{id}/slot/N/sensors/fault` with retain off. The text is the count, then one word per input. `3 none overcurrent none` is three inputs, and input 2 is overcurrent. Reason `0` is `none`. Reason `1` is `overcurrent`. Any other reason is a decimal, such as `1 9`. A fault that clears publishes `none` for that input. This topic is not a subscription. `kSubscriptionCount` stays 6.
 
@@ -127,18 +127,18 @@ The result is published on `{id}/slot/N/sensors` with retain off. The text is th
 
 Behaviour: [sensor reference](sensor-module.md).
 
-### `{id}/solenoids`
+### `{id}/solenoid`
 
 Names the desired on or off state of every output on one slot. One lowercase word per reported output.
 
 ```text
-mosquitto_pub -h <broker> -t watering/solenoids -q 1 -m "1 on on off off"
+mosquitto_pub -h <broker> -t watering/solenoid -q 1 -m "1 on on off off"
 ```
 
 `1 on on off off` asks slot 1 for on, on, off, off. `SET_SOLENOID` is sent for every `on` and every `off` each time this command is accepted, including when that output already matches. An output that stays on is sent `SET` on again at `kSolenoidPollIntervalMs` while the absence window is open. Each stored state is then published on `{id}/slot/N/solenoid/M` with retain off, as `on`, `off`, `disconnected`, or `fault`.
 
 ```text
-mosquitto_pub -h <broker> -t watering/solenoids -q 1 -m "1 2 reset"
+mosquitto_pub -h <broker> -t watering/solenoid -q 1 -m "1 2 reset"
 ```
 
 `1 2 reset` clears solenoid 2 on slot 1. The reply is published on `{id}/slot/N/solenoid/M` as `off` when the clear answers off. `reset` does not restart the absence window. An extra token is ignored.
@@ -153,12 +153,12 @@ Cycle and totals have no request topic. While an output is on they repeat every 
 
 Behaviour: [solenoid reference](solenoid-module.md).
 
-### `{id}/solenoids/connected`
+### `{id}/solenoid/connected`
 
 Asks for the connected-output list of one slot. The payload is the slot number alone. It does not record a desired state, and it does not restart the absence window.
 
 ```text
-mosquitto_pub -h <broker> -t watering/solenoids/connected -q 1 -m "1"
+mosquitto_pub -h <broker> -t watering/solenoid/connected -q 1 -m "1"
 ```
 
 The result is published on `{id}/slot/N/solenoids` with retain off, in the same shape as the sensor list. An index is listed when that output is `on` or `off`. A `disconnected` or `fault` output is omitted. `4 1 2 4` is four outputs, with 1, 2, and 4 connected. An unchanged list is sent again when this command asks.
@@ -183,10 +183,10 @@ The controller also publishes, with retain off, and does not subscribe to:
 {id}/slot/N/pump/now      held 0 1 0 12000 4000 0
 {id}/slot/N/pump/cycle    12000 0 4000 0 0 0 0 0
 {id}/slot/N/pump/totals   0 0 12000 4000 0 0
-{id}/slot/N/pump/fault    slow-start 0
+{id}/slot/N/pump/fault    1 slow-start
 ```
 
-`now` is the phase (`off`, `held`, `running`, or `fault`), then nPGD-low, enable-high, and cycled as `0` or `1`, then millivolts, milliamps, and open-cycle seconds. `cycle` is peak mV, minimum mV, peak mA, average mV, average mA, soft-start ms, power-good ms, and run seconds. `totals` is cycles, seconds, peak mV, peak mA, failed starts, and last run seconds. `fault` is `none`, `slow-start`, `overcurrent`, `undercurrent`, `stuck-on`, or a decimal reason, then the index. These four topics are not subscriptions. `kSubscriptionCount` stays 6.
+`now` is the phase (`off`, `held`, `running`, or `fault`), then nPGD-low, enable-high, and cycled as `0` or `1`, then millivolts, milliamps, and open-cycle seconds. `cycle` is peak mV, minimum mV, peak mA, average mV, average mA, soft-start ms, power-good ms, and run seconds. `totals` is cycles, seconds, peak mV, peak mA, failed starts, and last run seconds. `fault` is `1`, then `none`, `slow-start`, `overcurrent`, `undercurrent`, `stuck-on`, or a decimal reason. The wire index is not included. These four topics are not subscriptions. `kSubscriptionCount` stays 6.
 
 `on` and `off` restart the absence window. `reset` does not. The info reads do not. Each accepted `on` sends `SET_PUMP` on, including when the pump is already on. While the absence window stays open, that on command is sent again every `kPumpPollIntervalMs` (60 seconds), and the reply publishes the same word again. Off is sent when the known state differs. `RESET_PUMP` is sent only for `reset`. `SET_PUMP` is not sent while the pump is faulted. `GET_FAULT` is sent once for that fault and the reason is published. Now, cycle, and totals repeat every `kPumpInfoIntervalMs` (15 seconds) while the pump is on. An accepted on starts them. When a run ends, the next set waits that same 15 seconds. While the pump stays off, the set repeats every `kPumpIdleInfoIntervalMs` (15 minutes). A fault is read once and then those reads stop. There is no request topic for them.
 
@@ -206,7 +206,7 @@ A publish with retain off does not replace a message the broker already stored. 
 | --- | --- | --- | --- |
 | `{id}/slot/N` | no | Slot snapshot. See below. | `ModuleSlotPublisher` |
 | `{id}/controller` | no | `board 1 firmware 8` | `ControllerInfoPublisher` |
-| `{id}/slot/N/sensor/M` | no | `off`, `fault`, `disconnected`, or `connected <int32>` | Sensor bridge |
+| `{id}/slot/N/sensor/M` | no | `off`, `fault`, `disconnected`, or `on <int32>` | Sensor bridge |
 | `{id}/slot/N/sensors` | no | `<count> <connected indexes...>` | Sensor bridge |
 | `{id}/slot/N/sensors/fault` | no | `<count> <reason...>` | Sensor bridge |
 | `{id}/slot/N/solenoid/M` | no | `on`, `off`, `disconnected`, or `fault` | Solenoid bridge |
@@ -218,7 +218,7 @@ A publish with retain off does not replace a message the broker already stored. 
 | `{id}/slot/N/pump/now` | no | phase, three flags, mV, mA, run seconds | Pump bridge |
 | `{id}/slot/N/pump/cycle` | no | eight numbers | Pump bridge |
 | `{id}/slot/N/pump/totals` | no | six numbers | Pump bridge |
-| `{id}/slot/N/pump/fault` | no | reason and index | Pump bridge |
+| `{id}/slot/N/pump/fault` | no | `1` then the reason | Pump bridge |
 
 `N` is 1..4. `M` is 1..16. Firmware slot 0 is topic 1.
 
@@ -270,10 +270,11 @@ An ignored command publishes no result. It does not change the slot line, and it
 | Empty, a slot of 0, a slot above 4, or a trailing extra word | Ignored |
 | `{id}/sensor/read` with one number, or a sensor above 16 | Ignored |
 | `{id}/sensor` with `ON`, a missing word, or an extra token | Ignored |
-| `{id}/solenoids` with `ON`, `disconnected`, `fault`, or no on/off word | Ignored |
-| `{id}/solenoids` with `N M reset` and an extra token, or a solenoid number outside 1..16 | Ignored. The absence window is not restarted |
-| `{id}/solenoids` with 1..16 on/off words, and that count is not the module count | Recorded, absence window restarted, states not applied |
-| `{id}/solenoids` with more than 16 on/off words | Ignored |
+| `{id}/solenoid` with `ON`, `disconnected`, `fault`, or no on/off word | Ignored |
+| `{id}/solenoid` with `N M reset` and an extra token, or a solenoid number outside 1..16 | Ignored. The absence window is not restarted |
+| `{id}/solenoid` with 1..16 on/off words, and that count is not the module count | Recorded, absence window restarted, states not applied |
+| `{id}/solenoid` with more than 16 on/off words | Ignored |
+| `{id}/solenoids` or `{id}/solenoids/connected` | Not subscribed. Ignored. The absence window is not restarted |
 | `{id}/pump` with `fault`, or any word other than `on`, `off`, or `reset` | Ignored |
 | Fifth sensor read while four are still waiting | Dropped |
 | Publish while MQTT is disconnected | Rejected. The publisher retries on a later pass |
