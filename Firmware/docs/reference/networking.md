@@ -48,8 +48,8 @@ The service enters `Connected` only after every configured subscription succeeds
 
 | Topic | QoS | Payload | Who handles it |
 | --- | --- | --- | --- |
-| `{id}/solenoids` | 1 | `N on off ...` | Solenoid bridge |
-| `{id}/solenoids/connected` | 1 | `N` | Solenoid bridge, same handler |
+| `{id}/solenoid` | 1 | `N on off ...` | Solenoid bridge |
+| `{id}/solenoid/connected` | 1 | `N` | Solenoid bridge, same handler |
 | `{id}/pump` | 1 | `N on`, `N off`, or `N reset` | Pump bridge |
 | `{id}/sensor/read` | 1 | `N M` | Sensor bridge |
 | `{id}/sensor/connected` | 1 | `N` | Sensor bridge, same handler |

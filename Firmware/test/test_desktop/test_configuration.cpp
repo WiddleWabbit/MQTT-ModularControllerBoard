@@ -1072,9 +1072,9 @@ void testMqttPrefixStagesUntilApplyAndRestartsMqttOnly()
 
   const MqttConfig& mqtt = stack.mqttService.config();
   TEST_ASSERT_EQUAL(6, mqtt.subscriptionCount);
-  TEST_ASSERT_EQUAL_STRING("plant-room/solenoids", mqtt.subscriptions[0].topic);
+  TEST_ASSERT_EQUAL_STRING("plant-room/solenoid", mqtt.subscriptions[0].topic);
   TEST_ASSERT_EQUAL(1, mqtt.subscriptions[0].qos);
-  TEST_ASSERT_EQUAL_STRING("plant-room/solenoids/connected",
+  TEST_ASSERT_EQUAL_STRING("plant-room/solenoid/connected",
                            mqtt.subscriptions[1].topic);
   TEST_ASSERT_EQUAL(1, mqtt.subscriptions[1].qos);
   TEST_ASSERT_EQUAL_STRING("plant-room/pump", mqtt.subscriptions[2].topic);
@@ -1213,7 +1213,7 @@ void testPasswordAndHostApplyLeavePrefix()
   stack.serial.feed("set wifi.password new-password\napply\n");
   stack.controller.update();
   TEST_ASSERT_EQUAL_STRING("watering", stack.runtime.config().mqttPrefix);
-  TEST_ASSERT_EQUAL_STRING("watering/solenoids",
+  TEST_ASSERT_EQUAL_STRING("watering/solenoid",
                            stack.mqttService.config().subscriptions[0].topic);
   TEST_ASSERT_EQUAL(wifiBegins + 1, stack.wifi.beginCallCount);
   TEST_ASSERT_EQUAL(mqttDisconnects, stack.mqttClient.disconnectCallCount);
@@ -1255,8 +1255,8 @@ void testBootAppliesStoredPrefixToSubscriptions()
   TEST_ASSERT_EQUAL_STRING("plant-room/slot", topics.slotPrefix());
   const MqttConfig& active = mqtt.config();
   TEST_ASSERT_EQUAL(6, active.subscriptionCount);
-  TEST_ASSERT_EQUAL_STRING("plant-room/solenoids", active.subscriptions[0].topic);
-  TEST_ASSERT_EQUAL_STRING("plant-room/solenoids/connected",
+  TEST_ASSERT_EQUAL_STRING("plant-room/solenoid", active.subscriptions[0].topic);
+  TEST_ASSERT_EQUAL_STRING("plant-room/solenoid/connected",
                            active.subscriptions[1].topic);
   TEST_ASSERT_EQUAL_STRING("plant-room/pump", active.subscriptions[2].topic);
   TEST_ASSERT_EQUAL_STRING("plant-room/sensor/read",

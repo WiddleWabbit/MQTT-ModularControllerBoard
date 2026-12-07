@@ -497,9 +497,9 @@ void testNetworkUpdateConnectsMqttOnlyAfterWifi()
   TEST_ASSERT_EQUAL_STRING("broker.local", kit.mqtt.brokerHost.c_str());
   TEST_ASSERT_EQUAL(1883, kit.mqtt.brokerPort);
   TEST_ASSERT_EQUAL(6, kit.mqtt.subscribeCallCount);
-  TEST_ASSERT_EQUAL_STRING("watering/solenoids",
+  TEST_ASSERT_EQUAL_STRING("watering/solenoid",
                            kit.mqtt.subscribedTopics[0].c_str());
-  TEST_ASSERT_EQUAL_STRING("watering/solenoids/connected",
+  TEST_ASSERT_EQUAL_STRING("watering/solenoid/connected",
                            kit.mqtt.subscribedTopics[1].c_str());
   TEST_ASSERT_EQUAL_STRING("watering/pump",
                            kit.mqtt.subscribedTopics[2].c_str());
@@ -798,7 +798,7 @@ void testSensorModulePublishesReadingOnTheSameUpdate()
   TEST_ASSERT_EQUAL(module_protocol::kCmdGetSensorCount,
                     lastCommand(board.slots.i2c));
   TEST_ASSERT_FALSE(published(board.mqtt, "watering/slot/1/sensor/1",
-                              "connected 10", false));
+                              "on 10", false));
 
   board.sensor.update();
   TEST_ASSERT_EQUAL(module_protocol::kCmdGetSensorState,
@@ -807,7 +807,7 @@ void testSensorModulePublishesReadingOnTheSameUpdate()
   TEST_ASSERT_EQUAL(module_protocol::kCmdGetSensorReading,
                     lastCommand(board.slots.i2c));
   TEST_ASSERT_TRUE(published(board.mqtt, "watering/slot/1/sensor/1",
-                             "connected 10", false));
+                             "on 10", false));
   const int once = countTopic(board.mqtt, "watering/slot/1/sensor/1");
   board.sensor.update();
   TEST_ASSERT_EQUAL(once, countTopic(board.mqtt, "watering/slot/1/sensor/1"));
@@ -844,7 +844,7 @@ void testSensorModuleReadCommandAndMalformedPayload()
   TEST_ASSERT_EQUAL(module_protocol::kCmdGetSensorReading,
                     lastCommand(board.slots.i2c));
   TEST_ASSERT_TRUE(published(board.mqtt, "watering/slot/1/sensor/1",
-                             "connected 10", false));
+                             "on 10", false));
 
   board.mqtt.publishedMessages.clear();
   board.mqtt.deliver("watering/sensor/read", "nope");
@@ -857,7 +857,7 @@ void testSensorModuleReadCommandAndMalformedPayload()
   board.sensor.update();
   TEST_ASSERT_EQUAL(afterRejects, board.slots.i2c.protocolOpCount());
   TEST_ASSERT_FALSE(published(board.mqtt, "watering/slot/1/sensor/1",
-                              "connected 10", false));
+                              "on 10", false));
   TEST_ASSERT_FALSE(published(board.mqtt, "watering/slot/1/sensor/1",
                               "unavailable", false));
 
@@ -902,7 +902,7 @@ void testSensorModuleHonorsPollIntervalAndUnplug()
   TEST_ASSERT_EQUAL(module_protocol::kCmdGetSensorReading,
                     lastCommand(board.slots.i2c));
   TEST_ASSERT_TRUE(published(board.mqtt, "watering/slot/1/sensor/1",
-                             "connected -5", false));
+                             "on -5", false));
 
   board.slots.sense(0).setPresent(false);
   for (uint32_t i = 0; i < 80; ++i)
@@ -1025,12 +1025,12 @@ void testSolenoidModuleCommandPublishesAndTimesOut()
   board.solenoid.update();
 
   const size_t learned = board.slots.i2c.protocolOpCount();
-  board.mqtt.deliver("watering/solenoids", "1 maybe");
-  board.mqtt.deliver("watering/solenoids", "1");
+  board.mqtt.deliver("watering/solenoid", "1 maybe");
+  board.mqtt.deliver("watering/solenoid", "1");
   board.solenoid.update();
   TEST_ASSERT_EQUAL(learned, board.slots.i2c.protocolOpCount());
 
-  board.mqtt.deliver("watering/solenoids", "1 on");
+  board.mqtt.deliver("watering/solenoid", "1 on");
   TEST_ASSERT_EQUAL(learned, board.slots.i2c.protocolOpCount());
   board.solenoid.update();
   TEST_ASSERT_EQUAL(module_protocol::kCmdSetSolenoid,
@@ -1081,11 +1081,11 @@ void testSolenoidModuleSkipsDisconnectedAndPublishesInventory()
   board.solenoid.update();
 
   const size_t learned = board.slots.i2c.protocolOpCount();
-  board.mqtt.deliver("watering/solenoids/connected", "1");
+  board.mqtt.deliver("watering/solenoid/connected", "1");
   board.solenoid.update();
   TEST_ASSERT_EQUAL(learned, board.slots.i2c.protocolOpCount());
 
-  board.mqtt.deliver("watering/solenoids", "1 off off");
+  board.mqtt.deliver("watering/solenoid", "1 off off");
   board.solenoid.update();
   TEST_ASSERT_EQUAL(module_protocol::kCmdSetSolenoid,
                     lastCommand(board.slots.i2c));
@@ -1111,7 +1111,7 @@ void testSolenoidModuleClearsOnUnplug()
   device.solenoidState[0] = module_protocol::kSolenoidStateOff;
   TEST_ASSERT_TRUE(
     seat(board, device, 1, "Online Solenoid addr=0x11 board 0 firmware 1").online);
-  board.mqtt.deliver("watering/solenoids", "2 on");
+  board.mqtt.deliver("watering/solenoid", "2 on");
   bool setOutput = false;
   for (int i = 0; i < 4; ++i)
   {
