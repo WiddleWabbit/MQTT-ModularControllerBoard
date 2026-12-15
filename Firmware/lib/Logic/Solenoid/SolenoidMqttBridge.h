@@ -12,7 +12,7 @@
  * One state word per output, in solenoid order. Module slot 1 is
  * firmware index 0. Solenoid 1 is wire index 0.
  */
-static const char kSolenoidCommandTopic[] = "watering/solenoids";
+static const char kSolenoidCommandTopic[] = "watering/solenoid";
 
 /**
  * Solenoid connected-output topic when the device id is watering.
@@ -20,7 +20,7 @@ static const char kSolenoidCommandTopic[] = "watering/solenoids";
  * This is not a desired-state command and does not restart the
  * 15-minute silence window.
  */
-static const char kSolenoidConnectedTopic[] = "watering/solenoids/connected";
+static const char kSolenoidConnectedTopic[] = "watering/solenoid/connected";
 
 /**
  * Publishes solenoid states, the fault list, and the cycle and totals

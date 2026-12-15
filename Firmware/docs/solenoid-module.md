@@ -12,7 +12,7 @@ While an output is on, its cycle and totals are read every `kSolenoidInfoInterva
 
 ## Where it sits
 
-`main.cpp` constructs it with `ModuleBus`, `Network`, the clock, `kSolenoidPollIntervalMs` (60 seconds), the absence window, `kSolenoidInfoIntervalMs`, and `kSolenoidIdleInfoIntervalMs`. The constructor registers the handler for `{id}/solenoids` and `{id}/solenoids/connected`. `loop()` calls `solenoidModule.update()` after the sensor module.
+`main.cpp` constructs it with `ModuleBus`, `Network`, the clock, `kSolenoidPollIntervalMs` (60 seconds), the absence window, `kSolenoidInfoIntervalMs`, and `kSolenoidIdleInfoIntervalMs`. The constructor registers the handler for `{id}/solenoid` and `{id}/solenoid/connected`. `loop()` calls `solenoidModule.update()` after the sensor module.
 
 ## What it creates
 

@@ -61,7 +61,7 @@ A phase outside 0..3 fails the read. Flag bits are `0x01` nPGD low, `0x02` enabl
 | 3 | `undercurrent` |
 | 4 | `stuck-on` |
 
-Any other reason is published as that decimal. The index is always published. On this pump the index is 0.
+Any other reason is published as that decimal. The text is `1` and then the reason. The wire index is stored and is not published.
 
 ## Sequences
 
@@ -109,7 +109,7 @@ A newer on/off command for the same slot replaces the previous desired state. Th
 
 When the reset returns off or on, a later pass sends `SET_PUMP` if the desired state still differs. When the desired state is on, that turns the pump on again after the fault clears. When the reset still returns fault, the host publishes `fault` and does not send `SET_PUMP`. If that fault's reason was already stored, it is not read again. If it was not, the next pass sends `GET_FAULT`.
 
-A state that leaves fault stores reason 0 and index 0 and publishes `none 0`. That pass does not send `GET_FAULT`. The first off or on, when the pump was not faulted, does not publish `none`. A new identity forgets the reason. If the new state is fault, it is read once more. Reason 0 while the state is still fault is published as `none 0` and counts as that episode's reason.
+A state that leaves fault stores reason 0 and index 0 and publishes `1 none`. That pass does not send `GET_FAULT`. The first off or on, when the pump was not faulted, does not publish `none`. A new identity forgets the reason. If the new state is fault, it is read once more. Reason 0 while the state is still fault is published as `1 none` and counts as that episode's reason.
 
 ### Command absence
 
@@ -136,7 +136,7 @@ Module numbers in MQTT are 1-based.
 | `{id}/slot/N/pump/now` | publish, QoS 0, retain off | phase, three flags, millivolts, milliamps, run seconds |
 | `{id}/slot/N/pump/cycle` | publish, QoS 0, retain off | eight numbers, below |
 | `{id}/slot/N/pump/totals` | publish, QoS 0, retain off | six numbers, below |
-| `{id}/slot/N/pump/fault` | publish, QoS 0, retain off | reason word or decimal, then the index |
+| `{id}/slot/N/pump/fault` | publish, QoS 0, retain off | `1`, then the reason word or a decimal |
 | `{id}/pump` | subscribe, QoS 1 | `N on`, `N off`, or `N reset` |
 
 The info topics are publishes. `kSubscriptionCount` stays 6. Nothing new is subscribed.
@@ -152,7 +152,7 @@ Each stored state is published, including a repeat of the same text, on the brid
 | `GET_PUMP_NOW` succeeds | `{id}/slot/N/pump/now` | `held 0 1 0 12000 4000 0` is phase, nPGD-low, enable-high, cycled, mV, mA, run seconds | no |
 | `GET_PUMP_CYCLE` succeeds | `{id}/slot/N/pump/cycle` | `12000 0 4000 0 0 0 0 0` | no |
 | `GET_PUMP_TOTALS` succeeds | `{id}/slot/N/pump/totals` | `0 0 12000 4000 0 0` is cycles, seconds, peak mV, peak mA, failed starts, last run seconds | no |
-| `GET_FAULT` succeeds, or a fault clears | `{id}/slot/N/pump/fault` | `none 0`, `slow-start 0`, `overcurrent 0`, `undercurrent 0`, `stuck-on 0`, or `9 0` | no |
+| `GET_FAULT` succeeds, or a fault clears | `{id}/slot/N/pump/fault` | `1 none`, `1 slow-start`, `1 overcurrent`, `1 undercurrent`, `1 stuck-on`, or `1 9` | no |
 | Slot is no longer an online pump | `{id}/slot/N` | the new slot line, such as `Empty` | no |
 | Slot is no longer an online pump | `{id}/slot/N/pump/now`, `/cycle`, `/totals`, `/fault` | the last sample stays; nothing new is published | — |
 | State query, malformed command, or a command still waiting for the state | — | nothing | — |
@@ -208,4 +208,4 @@ A zero argument selects the poller's own default for that argument, including 15
 
 ## Tests
 
-`test/test_desktop/test_pump.cpp` covers the command frames, host rejection unless the slot is an online pump, a short payload and a phase of 4, the worked held sample, the state read and its 60 second repeat, one immediate info set when a pump is first seen off, the 15 second repeat only while on, the 15 second wait after a run ends, the 15 minute repeat while off, one fault set that does not repeat, slot 0's three info reads before slot 1, a module reset that reads the state again, busy retries, off sent only when the state differs, on sent again when it is already on and again at the poll interval, a busy on refresh that waits and tries again, on and off with no `GET_FAULT`, one `GET_FAULT` per fault episode, `slow-start 0`, `none 0`, and `9 0`, a reset that publishes `none 0` without `GET_FAULT`, three busy now reads that move on to cycle, three busy fault reads that wait the info interval, control before a due info read, a fault left alone, reset followed by on when that is still desired, the 3 minute default, a configured absence cutoff, reset not extending that cutoff, an unplug that leaves now, cycle, totals, and fault unpublished, and a new identity that publishes the next samples. The tests use one pump module, plus one command addressed to slot 2 and one two-slot info order. `test_deep_modules.cpp` drives `PumpModule::update()`.
+`test/test_desktop/test_pump.cpp` covers the command frames, host rejection unless the slot is an online pump, a short payload and a phase of 4, the worked held sample, the state read and its 60 second repeat, one immediate info set when a pump is first seen off, the 15 second repeat only while on, the 15 second wait after a run ends, the 15 minute repeat while off, one fault set that does not repeat, slot 0's three info reads before slot 1, a module reset that reads the state again, busy retries, off sent only when the state differs, on sent again when it is already on and again at the poll interval, a busy on refresh that waits and tries again, on and off with no `GET_FAULT`, one `GET_FAULT` per fault episode, `1 slow-start`, `1 none`, and `1 9`, a reset that publishes `1 none` without `GET_FAULT`, three busy now reads that move on to cycle, three busy fault reads that wait the info interval, control before a due info read, a fault left alone, reset followed by on when that is still desired, the 3 minute default, a configured absence cutoff, reset not extending that cutoff, an unplug that leaves now, cycle, totals, and fault unpublished, and a new identity that publishes the next samples. The tests use one pump module, plus one command addressed to slot 2 and one two-slot info order. `test_deep_modules.cpp` drives `PumpModule::update()`.

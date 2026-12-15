@@ -646,6 +646,25 @@ void testSolenoidCommandRejectsMalformedPayload()
   TEST_ASSERT_EQUAL(learned, harness.modules.bus.protocolOpCount());
 }
 
+void testSolenoidPluralCommandTopicIsIgnored()
+{
+  SolenoidHarness harness;
+  harness.device.solenoidCount = 2;
+  plugAndPump(harness.modules, 0, harness.device);
+  learnOutputs(harness, 2);
+  drainReports(harness);
+  harness.bridge.update();
+  harness.client.publishedMessages.clear();
+  const size_t learned = harness.modules.bus.protocolOpCount();
+  harness.client.deliver("watering/solenoids", "1 on on");
+  harness.client.deliver("watering/solenoids/connected", "1");
+  harness.poller.update();
+  harness.bridge.update();
+  TEST_ASSERT_EQUAL(learned, harness.modules.bus.protocolOpCount());
+  TEST_ASSERT_EQUAL(0, countTopic(harness.client, "watering/slot/1/solenoid/1"));
+  TEST_ASSERT_EQUAL(0, countTopic(harness.client, "watering/slot/1/solenoids"));
+}
+
 void testSolenoidCommandReappliesAfterModuleReset()
 {
   SolenoidHarness harness;
@@ -1560,6 +1579,7 @@ void runSolenoidTests()
   RUN_TEST(testSolenoidCommandSkipsDisconnectedAndTurnsOffEnergized);
   RUN_TEST(testSolenoidCommandBeforeCountReadsStateThenSets);
   RUN_TEST(testSolenoidCommandRejectsMalformedPayload);
+  RUN_TEST(testSolenoidPluralCommandTopicIsIgnored);
   RUN_TEST(testSolenoidCommandReappliesAfterModuleReset);
   RUN_TEST(testSolenoidCommandReappliesMatchingStateAfterModuleReset);
   RUN_TEST(testSolenoidCommandTimeoutTurnsOutputsOff);

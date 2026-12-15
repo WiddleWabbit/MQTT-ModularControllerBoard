@@ -77,7 +77,7 @@ const char* MqttTopicLayout::controller() const
 /**
  * Returns the solenoid desired-state topic.
  *
- * @return "{id}/solenoids".
+ * @return "{id}/solenoid".
  */
 const char* MqttTopicLayout::solenoidCommand() const
 {
@@ -87,7 +87,7 @@ const char* MqttTopicLayout::solenoidCommand() const
 /**
  * Returns the solenoid connected-output query topic.
  *
- * @return "{id}/solenoids/connected".
+ * @return "{id}/solenoid/connected".
  */
 const char* MqttTopicLayout::solenoidConnected() const
 {
@@ -138,7 +138,7 @@ const char* MqttTopicLayout::sensorCommand() const
  * Returns the six QoS 1 command subscriptions.
  *
  * The pointer stays valid until the next setDeviceId call. Order is
- * solenoids, solenoids/connected, pump, sensor/read,
+ * solenoid, solenoid/connected, pump, sensor/read,
  * sensor/connected, then sensor.
  *
  * @return Subscription array of kSubscriptionCount entries.
@@ -170,8 +170,8 @@ void MqttTopicLayout::_rebuild()
 {
   _slotPrefix = _deviceId + "/slot";
   _controller = _deviceId + "/controller";
-  _solenoidCommand = _deviceId + "/solenoids";
-  _solenoidConnected = _deviceId + "/solenoids/connected";
+  _solenoidCommand = _deviceId + "/solenoid";
+  _solenoidConnected = _deviceId + "/solenoid/connected";
   _pumpCommand = _deviceId + "/pump";
   _sensorRead = _deviceId + "/sensor/read";
   _sensorConnected = _deviceId + "/sensor/connected";

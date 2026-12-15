@@ -10,7 +10,7 @@
  * Builds the MQTT topic tree for one controller board.
  *
  * The device id is a single path segment. Slot 1 is "{id}/slot/1".
- * Command topics are "{id}/solenoids", "{id}/solenoids/connected",
+ * Command topics are "{id}/solenoid", "{id}/solenoid/connected",
  * "{id}/pump", "{id}/sensor/read", "{id}/sensor/connected", and
  * "{id}/sensor". The
  * id itself is chosen by the application; this object does not invent
@@ -75,14 +75,14 @@ public:
   /**
    * Returns the solenoid desired-state topic.
    *
-   * @return "{id}/solenoids".
+   * @return "{id}/solenoid".
    */
   const char* solenoidCommand() const;
 
   /**
    * Returns the solenoid connected-output query topic.
    *
-   * @return "{id}/solenoids/connected".
+   * @return "{id}/solenoid/connected".
    */
   const char* solenoidConnected() const;
 
@@ -118,7 +118,7 @@ public:
    * Returns the six QoS 1 command subscriptions.
    *
    * The pointer stays valid until the next setDeviceId call. Order is
-   * solenoids, solenoids/connected, pump, sensor/read,
+   * solenoid, solenoid/connected, pump, sensor/read,
    * sensor/connected, then sensor.
    *
    * @return Subscription array of kSubscriptionCount entries.

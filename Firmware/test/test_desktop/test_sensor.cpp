@@ -535,7 +535,7 @@ void testSensorReadCommandPublishesWithoutBusUntilUpdate()
                     lastCommand(harness.modules));
   harness.bridge.update();
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensor/1",
-                             "connected 2500", false));
+                             "on 2500", false));
 }
 
 void testSensorReadCommandRepeatsUnchangedReading()
@@ -555,7 +555,7 @@ void testSensorReadCommandRepeatsUnchangedReading()
   harness.bridge.update();
   TEST_ASSERT_EQUAL(1, countTopic(harness.client, "watering/slot/1/sensor/1"));
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensor/1",
-                             "connected 2500", false));
+                             "on 2500", false));
 }
 
 void testSensorReadCommandRejectsMalformedPayload()
@@ -582,7 +582,7 @@ void testSensorReadCommandRejectsMalformedPayload()
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensors",
                              "1 1", false));
   TEST_ASSERT_FALSE(published(harness.client, "watering/slot/1/sensor/1",
-                              "connected 3", false));
+                              "on 3", false));
   SensorDemandResult demand;
   TEST_ASSERT_FALSE(harness.poller.takeDemandResult(&demand));
 }
@@ -625,7 +625,7 @@ void testPeriodicSensorPublishEachReadingAndClearOnUnplug()
   harness.poller.update();
   harness.bridge.update();
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensor/1",
-                             "connected 2600", false));
+                             "on 2600", false));
   const int once = countTopic(harness.client, "watering/slot/1/sensor/1");
   harness.bridge.update();
   TEST_ASSERT_EQUAL(once, countTopic(harness.client, "watering/slot/1/sensor/1"));
@@ -637,7 +637,7 @@ void testPeriodicSensorPublishEachReadingAndClearOnUnplug()
   harness.bridge.update();
   TEST_ASSERT_EQUAL(1, countTopic(harness.client, "watering/slot/1/sensor/1"));
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensor/1",
-                             "connected 2600", false));
+                             "on 2600", false));
   TEST_ASSERT_FALSE(published(harness.client, "watering/slot/1/sensor/1",
                               "", true));
   harness.bridge.update();
@@ -663,7 +663,7 @@ void testSensorBridgeFollowsDeviceId()
   harness.poller.update();
   harness.bridge.update();
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensor/1",
-                             "connected 2500", false));
+                             "on 2500", false));
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensors",
                              "1 1", false));
   harness.client.publishedMessages.clear();
@@ -679,7 +679,7 @@ void testSensorBridgeFollowsDeviceId()
   TEST_ASSERT_EQUAL(learned, harness.modules.bus.protocolOpCount());
   harness.bridge.update();
   TEST_ASSERT_TRUE(published(harness.client, "shed/slot/1/sensor/1",
-                             "connected 2500", false));
+                             "on 2500", false));
   TEST_ASSERT_TRUE(published(harness.client, "shed/slot/1/sensors",
                              "1 1", false));
   TEST_ASSERT_FALSE(published(harness.client, "shed/slot/1/sensor/1",
@@ -692,7 +692,7 @@ void testSensorBridgeFollowsDeviceId()
                     lastCommand(harness.modules));
   harness.bridge.update();
   TEST_ASSERT_TRUE(published(harness.client, "shed/slot/1/sensor/1",
-                             "connected 2500", false));
+                             "on 2500", false));
 }
 
 void testSensorConnectedListPublishesIndexes()
@@ -718,7 +718,7 @@ void testSensorConnectedListPublishesIndexes()
   harness.bridge.update();
   TEST_ASSERT_EQUAL(0, countTopic(harness.client, "watering/slot/1/sensors"));
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensor/1",
-                             "connected 1", false));
+                             "on 1", false));
 
   harness.client.publishedMessages.clear();
   const size_t learned = harness.modules.bus.protocolOpCount();
@@ -931,14 +931,14 @@ void testSensorOnConfirmsStateThenPublishesReading()
   TEST_ASSERT_FALSE(published(harness.client, "watering/slot/1/sensor/1",
                               "unavailable", false));
   TEST_ASSERT_FALSE(published(harness.client, "watering/slot/1/sensor/1",
-                              "connected 2500", false));
+                              "on 2500", false));
 
   harness.poller.update();
   TEST_ASSERT_EQUAL(module_protocol::kCmdGetSensorReading,
                     lastCommand(harness.modules));
   harness.bridge.update();
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensor/1",
-                             "connected 2500", false));
+                             "on 2500", false));
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensors",
                              "1 1", false));
 }
@@ -964,7 +964,7 @@ void testSensorOnWithOpenJackPublishesDisconnected()
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensor/1",
                              "disconnected", false));
   TEST_ASSERT_FALSE(published(harness.client, "watering/slot/1/sensor/1",
-                              "connected 0", false));
+                              "on 0", false));
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensors",
                              "1", false));
 }
@@ -995,7 +995,7 @@ void testSensorOnWaitsThenPublishesLiveReading()
   TEST_ASSERT_FALSE(published(harness.client, "watering/slot/1/sensor/1",
                               "disconnected", false));
   TEST_ASSERT_FALSE(published(harness.client, "watering/slot/1/sensor/1",
-                              "connected 2500", false));
+                              "on 2500", false));
 
   harness.clock.advance(1);
   harness.poller.update();
@@ -1003,14 +1003,14 @@ void testSensorOnWaitsThenPublishesLiveReading()
                     lastCommand(harness.modules));
   harness.bridge.update();
   TEST_ASSERT_FALSE(published(harness.client, "watering/slot/1/sensor/1",
-                              "connected 2500", false));
+                              "on 2500", false));
 
   harness.poller.update();
   TEST_ASSERT_EQUAL(module_protocol::kCmdGetSensorReading,
                     lastCommand(harness.modules));
   harness.bridge.update();
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensor/1",
-                             "connected 2500", false));
+                             "on 2500", false));
   TEST_ASSERT_FALSE(published(harness.client, "watering/slot/1/sensor/1",
                               "disconnected", false));
 }
@@ -1110,7 +1110,7 @@ void testSensorSettleSkipsPeriodicReadOfThatInput()
                     lastCommand(harness.modules));
   harness.bridge.update();
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensor/1",
-                             "connected 2500", false));
+                             "on 2500", false));
   TEST_ASSERT_FALSE(published(harness.client, "watering/slot/1/sensor/1",
                               "disconnected", false));
 }
@@ -1165,7 +1165,7 @@ void testSensorOnWhileAlreadyOnSendsSet()
                     lastCommand(harness.modules));
   harness.bridge.update();
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensor/1",
-                             "connected 80", false));
+                             "on 80", false));
 }
 
 void testSensorOnWhileDisconnectedSendsSet()
@@ -1290,7 +1290,7 @@ void testSensorOnReclosesLoopThatDroppedOff()
                     lastCommand(harness.modules));
   harness.bridge.update();
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensor/1",
-                             "connected 2500", false));
+                             "on 2500", false));
 }
 
 void testSensorFaultIgnoresOnAndOffUntilReset()
@@ -1410,7 +1410,7 @@ void testSensorCommandRejectsMalformedPayload()
   TEST_ASSERT_EQUAL(learned, harness.modules.bus.protocolOpCount());
   harness.bridge.update();
   TEST_ASSERT_FALSE(published(harness.client, "watering/slot/1/sensor/1",
-                              "connected 0", false));
+                              "on 0", false));
 }
 
 void testFifthSensorReadIsDropped()
@@ -1524,7 +1524,7 @@ void testConnectedListNamesOnlyInputsThatAreOn()
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensors",
                              "3 1", false));
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensor/1",
-                             "connected 5", false));
+                             "on 5", false));
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensor/2",
                              "off", false));
   TEST_ASSERT_TRUE(published(harness.client, "watering/slot/1/sensor/3",

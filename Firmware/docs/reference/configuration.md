@@ -77,8 +77,8 @@ watering/slot/N/pump/now
 watering/slot/N/pump/cycle
 watering/slot/N/pump/totals
 watering/slot/N/pump/fault
-watering/solenoids
-watering/solenoids/connected
+watering/solenoid
+watering/solenoid/connected
 watering/pump
 watering/sensor
 watering/sensor/read
@@ -92,7 +92,7 @@ Publishers normally stay quiet once the broker has accepted a payload. Changing 
 ```text
 plant-room/controller              board 1 firmware 8
 plant-room/slot/1                  Online Sensor addr=0x10 board 2 firmware 1
-plant-room/slot/1/sensor/1         connected 2500
+plant-room/slot/1/sensor/1         on 2500
 plant-room/slot/1/sensors          2 1
 plant-room/slot/1/solenoid/1       on
 plant-room/slot/1/solenoids        4 1 2 4
